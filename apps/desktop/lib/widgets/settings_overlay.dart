@@ -82,8 +82,8 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     setState(() => _updateStatus = 'checked');
     notifier.showToast(
       ok
-          ? (lang == 'en' ? 'Running latest local build v0.33.0' : '当前已运行最新本地构建版本 v0.33.0')
-          : (lang == 'en' ? 'Local build v0.33.0 (daemon disconnected)' : '当前本地版本 v0.33.0（后端守护进程未连接）'),
+          ? (lang == 'en' ? 'Running latest local build v0.45.0' : '当前已运行最新本地构建版本 v0.45.0')
+          : (lang == 'en' ? 'Local build v0.45.0 (daemon disconnected)' : '当前本地版本 v0.45.0（后端守护进程未连接）'),
     );
   }
 
@@ -1230,7 +1230,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Text(ZiStrings.tr(lang, 'updates.currentVersion'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.ink)),
-                  ZiBadge(label: 'v0.33.0', color: p.ink, backgroundColor: p.ink.withValues(alpha: p.isDark ? 0.12 : 0.06), fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), mono: true),
+                  ZiBadge(label: 'v0.45.0', color: p.ink, backgroundColor: p.ink.withValues(alpha: p.isDark ? 0.12 : 0.06), fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), mono: true),
                   ZiBadge(label: statusBadge, color: statusFg, backgroundColor: statusBg, fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2)),
                 ]),
                 const SizedBox(height: 3),
@@ -1257,7 +1257,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
         const SizedBox(height: 28),
         Text(ZiStrings.tr(lang, 'updates.group.notes'), style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.ink)),
         const SizedBox(height: 10),
-        for (final code in const ['v0446', 'v0445', 'v0443', 'v0442', 'v0441', 'v0440', 'v0430', 'v042161', 'v04036', 'v04034', 'v04033', 'v04032', 'v04031', 'v04030', 'v04028', 'v04026', 'v04025', 'v04024', 'v04020', 'v04018', 'v04017', 'v04016', 'v04015', 'v04014', 'v04013', 'v04012', 'v04011', 'v04010', 'v0409', 'v0408', 'v0407', 'v0406', 'v0405', 'v0404', 'v0402', 'v0401', 'v0400', 'v0390', 'v0381', 'v0380', 'v0370', 'v0360', 'v0351', 'v0350', 'v0340', 'v0330', 'v0321', 'v0320', 'v0313', 'v0312', 'v0311', 'v0310', 'v0301', 'v0300', 'v0290', 'v0280', 'v0270', 'v0262', 'v0261', 'v0260', 'v0250', 'v0240', 'v0230', 'v0221', 'v0220', 'v0210', 'v0200', 'v0190', 'v0181', 'v0180', 'v0176', 'v0175', 'v0174', 'v0173', 'v0172', 'v0171', 'v0170', 'v0161', 'v0160', 'v0150', 'v0141', 'v0140', 'v0131', 'v0130', 'v0120', 'v0110', 'v0100']) _buildUpdateNoteCard(code, p, lang),
+        for (final code in const ['v0450', 'v0446', 'v0445', 'v0443', 'v0442', 'v0441', 'v0440', 'v0430', 'v042161', 'v04036', 'v04034', 'v04033', 'v04032', 'v04031', 'v04030', 'v04028', 'v04026', 'v04025', 'v04024', 'v04020', 'v04018', 'v04017', 'v04016', 'v04015', 'v04014', 'v04013', 'v04012', 'v04011', 'v04010', 'v0409', 'v0408', 'v0407', 'v0406', 'v0405', 'v0404', 'v0402', 'v0401', 'v0400', 'v0390', 'v0381', 'v0380', 'v0370', 'v0360', 'v0351', 'v0350', 'v0340', 'v0330', 'v0321', 'v0320', 'v0313', 'v0312', 'v0311', 'v0310', 'v0301', 'v0300', 'v0290', 'v0280', 'v0270', 'v0262', 'v0261', 'v0260', 'v0250', 'v0240', 'v0230', 'v0221', 'v0220', 'v0210', 'v0200', 'v0190', 'v0181', 'v0180', 'v0176', 'v0175', 'v0174', 'v0173', 'v0172', 'v0171', 'v0170', 'v0161', 'v0160', 'v0150', 'v0141', 'v0140', 'v0131', 'v0130', 'v0120', 'v0110', 'v0100']) _buildUpdateNoteCard(code, p, lang),
       ],
     );
   }

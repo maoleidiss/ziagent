@@ -172,8 +172,8 @@ class ZiStrings {
     "models.item.removedToast": "已移除模型「{name}」",
     "updates.title": "更新",
     "updates.currentVersion": "ZiAgent Desktop",
-    "updates.buildMac": "v0.44.6 · Build 2026.12.19 · macOS arm64",
-    "updates.buildWin": "v0.44.6 · Build 2026.12.19 · Windows x64",
+    "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
+    "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
     "updates.lastChecked": "上次检查：今天 21:40",
     "updates.lastCheckedNow": "刚刚检查",
     "updates.upToDateBadge": "已是最新",
@@ -742,6 +742,9 @@ class ZiStrings {
     "updates.note.v0446.title": "v0.44.6 · 连发「继续」也能保留具体要求 (Git: 6a165cd)",
     "updates.note.v0446.date": "2026-12-19",
     "updates.note.v0446.items": "长对话压缩时，连发的纯「继续」只占一个摘录位置，给具体要求留出空间。取消、改口和新增限制仍单独记录。|旧摘录如果只剩三条续跑短语，下次压缩时会核对原消息，尝试找回同一分支的要求。不会改写聊天记录。",
+    "updates.note.v0450.title": "v0.45.0 · 委托、流式响应与重连 (Git: 37600e5)",
+    "updates.note.v0450.date": "2026-12-20",
+    "updates.note.v0450.items": "分片单独报告失败，保留成功结果；修复跨块流式解析和缓存参数兼容。|手机重连恢复订阅，桌面大图预览限制解码尺寸。",
   };
   static const Map<String, String> en = {
     "sidebar.heading": "Sessions",
@@ -914,8 +917,8 @@ class ZiStrings {
     "models.item.removedToast": "Removed model “{name}”",
     "updates.title": "Updates",
     "updates.currentVersion": "ZiAgent Desktop",
-    "updates.buildMac": "v0.44.6 · Build 2026.12.19 · macOS arm64",
-    "updates.buildWin": "v0.44.6 · Build 2026.12.19 · Windows x64",
+    "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
+    "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
     "updates.lastChecked": "Last checked: Today 21:40",
     "updates.lastCheckedNow": "Checked just now",
     "updates.upToDateBadge": "Up to date",
@@ -1484,6 +1487,9 @@ class ZiStrings {
     "updates.note.v0446.title": "v0.44.6 · Keep the request behind repeated “continue” messages (Git: 6a165cd)",
     "updates.note.v0446.date": "2026-12-19",
     "updates.note.v0446.items": "Consecutive requests to continue share one excerpt slot during compaction. Cancellations, revisions and new limits still get their own entries.|If an old checkpoint has only three resume prompts, the next compaction checks the original messages for requests on the same branch. Chat history stays untouched.",
+    "updates.note.v0450.title": "v0.45.0 · Delegation, streaming and reconnection (Git: 37600e5)",
+    "updates.note.v0450.date": "2026-12-20",
+    "updates.note.v0450.items": "Keep successful workers and report failures. Fix split stream frames and cache parameter compatibility.|Restore mobile subscriptions and bound desktop preview decoding.",
   };
 
   static String tr(String lang, String key, [Map<String, Object?> vars = const {}]) {

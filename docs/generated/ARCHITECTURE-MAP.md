@@ -2,7 +2,7 @@
 
 > **单一真源承诺**：本文件 100% 由 `scripts/repo_atlas.py` 从 `Cargo.toml`、`pubspec.yaml`、Rust `use crate::`、Dart `import/part` 与跨端协议定义自动提取。任何手动修改都会被下次生成覆盖；架构漂移将由 `python -X utf8 scripts/maint-map.py audit --strict` 直接拦截。
 
-- **生产源码总量**：`269,176 / 270,000` 行（剩余 `824` 行）
+- **生产源码总量**：`269,182 / 270,000` 行（剩余 `818` 行）
 - **架构违规与环检测**：0 违规（严格单向 DAG）
 - **跨端接口索引**：IPC Req `94` · IPC Push `14` · HTTP `88` · iroh `45` · Slash `68` · Tools `30` · 桌面视图 `89` · 手机视图 `37` · 共享 UI `31` · FFI/JNI `25`
 
@@ -33,7 +33,7 @@ flowchart TB
         ziagent_ui_core["ziagent-ui-core<br/>14,987L · 24 files"]
     end
     subgraph L5["L5 纯呈现客户端层"]
-        ziagent_desktop["ziagent-desktop<br/>62,285L · 79 files"]
+        ziagent_desktop["ziagent-desktop<br/>62,291L · 79 files"]
         ziagent_mobile["ziagent-mobile<br/>27,943L · 47 files"]
     end
     ziagent_memory --> ziagent_core
@@ -74,7 +74,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     desk__root_["(root)/<br/>229L · 1 files"]
-    desk_l10n["l10n/<br/>1,495L · 1 files"]
+    desk_l10n["l10n/<br/>1,501L · 1 files"]
     desk_platform["platform/<br/>1,028L · 1 files"]
     desk_protocol["protocol/<br/>2,471L · 3 files"]
     desk_services["services/<br/>261L · 1 files"]
@@ -308,7 +308,7 @@ flowchart LR
     RT --> MEM["crates/ziagent-memory/src/writer.rs"]
 ```
 
-## 5. 超 1,500 行巨型生产文件监控榜单（当前 32 个）
+## 5. 超 1,500 行巨型生产文件监控榜单（当前 33 个）
 
 | 行数 | 模块 | 路径 | 建议定位命令 |
 |---:|---|---|---|
@@ -344,3 +344,4 @@ flowchart LR
 | 1,552 | `ziagent-server` | `crates/ziagent-server/src/http.rs` | `python -X utf8 scripts/maint-map.py outline crates/ziagent-server/src/http.rs` |
 | 1,529 | `ziagent-harness` | `crates/ziagent-harness/src/agents/bot_store.rs` | `python -X utf8 scripts/maint-map.py outline crates/ziagent-harness/src/agents/bot_store.rs` |
 | 1,524 | `ziagent-desktop` | `apps/desktop/lib/widgets/preview_views.dart` | `python -X utf8 scripts/maint-map.py outline apps/desktop/lib/widgets/preview_views.dart` |
+| 1,501 | `ziagent-desktop` | `apps/desktop/lib/l10n/strings.g.dart` | `python -X utf8 scripts/maint-map.py outline apps/desktop/lib/l10n/strings.g.dart` |

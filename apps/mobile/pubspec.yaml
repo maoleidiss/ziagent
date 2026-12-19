@@ -1,7 +1,7 @@
 name: ziagent_mobile
 description: "ZiAgent mobile and tablet client (Android 17+ / future iOS) with 3D companion, dual-local Moments/Notes, and single-stack iroh E2EE QUIC."
 publish_to: 'none'
-version: 1.22.0+73
+version: 1.23.0+74
 
 environment:
   sdk: ^3.14.0

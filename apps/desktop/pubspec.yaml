@@ -1,7 +1,7 @@
 name: ziagent_desktop
 description: "ZiAgent native Windows/macOS desktop workbench."
 publish_to: 'none'
-version: 0.44.7+276
+version: 0.45.0+278
 
 environment:
   sdk: ^3.14.0
