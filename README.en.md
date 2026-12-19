@@ -63,7 +63,6 @@ If both sides sit behind ordinary public IPv4 with no direct path, pairing is no
 
 - Gradually adapt native Linux distributions (beyond the WSL backend).
 - Then ship macOS desktop and iOS mobile clients.
-- Eventually, a native HarmonyOS Agent Harness.
 
 ## Get involved / contact
 
