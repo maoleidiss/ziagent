@@ -124,6 +124,10 @@ LONG WINAPI NativeUnhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
                   static_cast<unsigned long long>(rva));
 #endif
     NativeLog("FATAL", buf);
+    // Fail fast: EXCEPTION_CONTINUE_SEARCH can leave a hung zombie process
+    // (WER dialog) holding the single-instance mutex, so the app cannot be
+    // restarted. Terminating here releases locks/sockets immediately.
+    ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(er->ExceptionCode));
   }
   return EXCEPTION_CONTINUE_SEARCH;
 }

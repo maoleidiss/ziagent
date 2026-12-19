@@ -1114,6 +1114,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
   Timer? _serveRetryTimer;
   int _serveAttempts = 0;
   int _wvFailRetries = 0;
+  int _loadingRetries = 0;
   Timer? _sleepTimer;
   Timer? _loadingRetryTimer;
   StreamSubscription<bool>? _visSub;
@@ -1379,6 +1380,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
     }
     if (effectiveUrl != null && !_wvFailed) {
       if (_wvUrl != effectiveUrl) {
+        _loadingRetries = 0;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) unawaited(_ensureWebview(effectiveUrl));
         });
@@ -1386,7 +1388,11 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
         // （创建成功/失败后分支不再进入，自然停）；后台时刷新查询会被节流挡住。
         _loadingRetryTimer?.cancel();
         _loadingRetryTimer = Timer(const Duration(seconds: 1), () {
-          if (mounted && !_wvFailed && _wv == null) setState(() {});
+          if (!mounted || _wvFailed || _wv != null) return;
+          // Cap the 1s rebuild loop: an unreachable preview server must not
+          // spin forever re-requesting artifacts every second.
+          if (++_loadingRetries >= 30) return;
+          setState(() {});
         });
         return _previewCenteredPanel(p, en ? 'Loading page…' : '正在加载页面…');
       }
@@ -1399,6 +1405,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
       // 再被外层 Transform.scale(1.2) 双线性放大 → HTML/PDF 预览模糊。显式传入补偿后的 DPR，
       // 纹理按物理像素全分辨率光栅，放大后依然锐利。
       _wvFailRetries = 0;
+      _loadingRetries = 0;
       return ClipRRect(child: Webview(c, scaleFactor: MediaQuery.devicePixelRatioOf(context)));
     }
     if (_serving) return _previewCenteredPanel(p, en ? 'Starting local preview server…' : '正在启动本地预览服务…');

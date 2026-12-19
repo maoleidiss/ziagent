@@ -222,10 +222,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   flutter::DartProject project(L"data");
   std::vector<std::string> command_line_arguments = GetCommandLineArguments();
 
-  // Always lock to Skia + WARP software D3D11 compositor for low memory (<60 MB idle)
-  // and complete immunity to physical GPU driver heap/SwapChain crashes. WARP (not
-  // SwiftShader) is required here: Flutter must be able to composite WebView2's
-  // D3D11 capture frames, which requires a real D3D11 device (software-backed).
+  // Always lock to Skia + SwiftShader software compositor for low memory (<60 MB idle)
+  // and complete immunity to ANGLE D3D11 driver heap/SwapChain crashes. Do NOT switch
+  // the main window to WARP/D3D11 (the v0.44.1 experiment): ANGLE adapter enumeration
+  // loads the physical vendor UMD (amdxx64.dll) and crashed the raster thread with
+  // ACCESS_VIOLATION within seconds of every launch on driver u0206168. Web previews
+  // embedded in the main window may stay blank under SwiftShader; GPU preview
+  // windows (separate processes, --gpu-preview) keep the d3d11 opt-in.
   bool allow_a11y = false;
   bool allow_new_window = false;
   bool gpu_preview = false;
@@ -302,15 +305,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   InstallNativeCrashHandler();
 
   // GPU preview windows (HTML/game only) opt into ANGLE D3D11; every other
-  // window keeps the WARP software D3D11 compositor (zero physical GPU by default).
+  // window keeps the SwiftShader software compositor (zero GPU by default).
   // WebView2 child processes inherit this env, so the texture bridge and the
-  // browser process agree on the D3D11 device in GPU preview windows. In the main
-  // window WARP likewise lets the engine import WebView2 capture frames; the
-  // SwiftShader Vulkan device cannot create a D3D11 renderer and previews stay blank.
+  // browser process agree on the D3D11 device in GPU preview windows.
   if (gpu_preview) {
     _putenv_s("ANGLE_DEFAULT_PLATFORM", "d3d11");
   } else {
-    _putenv_s("ANGLE_DEFAULT_PLATFORM", "warp");
+    _putenv_s("ANGLE_DEFAULT_PLATFORM", "swiftshader");
   }
 
   {
@@ -318,7 +319,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     std::snprintf(msg, sizeof(msg),
                   "startup pid=%lu renderer=%s allow_a11y=%d secondary=%d",
                   static_cast<unsigned long>(::GetCurrentProcessId()),
-                  gpu_preview ? "gpu-d3d11" : "warp",
+                  gpu_preview ? "gpu-d3d11" : "swiftshader",
                   allow_a11y ? 1 : 0, allow_new_window ? 1 : 0);
     NativeLog("INFO", msg);
   }
