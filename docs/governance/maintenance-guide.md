@@ -201,13 +201,13 @@ flutter test --no-pub
    L4: ziagent-server / ziagent-ui-core
    L5: ziagent-desktop (AF_UNIX ZIMP) / ziagent-mobile (iroh 1.6 E2EE QUIC)
    ```
-2. **240,000 行生产预算与持续代码瘦身**：生产源码预算上限为 **240,000 行**（`scripts/source-budget.py`），每次迭代在避免繁琐形式主义的同时须持续清理死代码、重复造轮子与高冗余结构；999 轮超长任务与 7 天持续运行稳定性为不可妥协红线（冷换出/水合、有界缓存、零句柄与子进程泄漏）。
+2. **270,000 行生产预算与持续代码瘦身**：生产源码预算上限为 **270,000 行**（`scripts/source-budget.py`），每次迭代在避免繁琐形式主义的同时须持续清理死代码、重复造轮子与高冗余结构；999 轮超长任务与 7 天持续运行稳定性为不可妥协红线（冷换出/水合、有界缓存、零句柄与子进程泄漏）。
 3. **跨端复用**：通用 UI 组件优先抽至 `packages/ziagent_ui_core`，避免在端侧重复实现并优先使用 `.select(...)`。
-4. **生产代码交付零中断更新闭环**：仅改纯文档/维护脚本无需重编；仅改桌面 UI 走 `-DesktopOnly -Offline -Relaunch` 热重启前端而不杀宿主机 `ziagent-daemon`；改 Rust 后端在隔离沙盒验证后执行 `-Stage` 暂存最新版至 `~/.ziagent/desktop/pending/`（下次重启自动生效），确保正在运行的 ZiAgent 零中断：
+4. **生产代码交付零中断更新闭环**：仅改纯文档/维护脚本无需重编；仅改桌面 UI 走 `-DesktopOnly -Offline -Relaunch` 热重启前端而不杀宿主机 `ziagent-daemon`；后端先隔离验证，再构建、替换并重启，检查 current 文件版本、快捷方式和新进程；暂存不是完成：
    ```powershell
-   powershell -NoProfile -File scripts/install-ziagent.ps1 -Desktop -Offline -Serve -Stage
+   powershell -NoProfile -File scripts/install-ziagent.ps1 -Desktop -Offline -Serve -Relaunch
    ```
-   （若仅前端 UI 热更新则加 `-DesktopOnly -Relaunch`；仅显式全量重部署时用 `-Relaunch`。）
+   （若仅前端 UI 热更新则加 `-DesktopOnly -Relaunch`。）
 
 ---
 
@@ -215,4 +215,4 @@ flutter test --no-pub
 
 1. **进场**：跑 `git status --short` 摸清工作区并行脏文件，按需 `brief` / `outline` 切片读取目标代码。
 2. **修改与验证**：局部精准编辑 → 跑受影响定向测试（`python -X utf8 scripts/maint-map.py test fast`，耗时控制在 1 分钟内）；仅改了桌面设计资产/文案或常驻工具/提示词时才按需运行对应同步脚本。
-3. **全自动规范收尾（零脏工作区）**：验证通过后按两步法自动落盘并推送，无需手动介入——① 精确 `git add --` 自动提交功能/修复改动并记录真实短哈希 `<sha>`；② 同步递增对应端版本号并在 `CHANGELOG.md`（及桌面更新说明）写清更新内容、对应 Git 短哈希 `<sha>` 与修改的问题，自动提交版本元信息并按需部署热更新（`-DesktopOnly` 或 `-Stage`）；③ 若仓库已配置远端则自动 `git push`；严禁自动强推（`--force`）或破坏性清理。
+3. **全自动规范收尾（零脏工作区）**：验证通过后按两步法自动落盘并推送，无需手动介入——① 精确 `git add --` 自动提交功能/修复改动并记录真实短哈希 `<sha>`；② 同步递增对应端版本号并在 `CHANGELOG.md`（及桌面更新说明）写清更新内容、对应 Git 短哈希 `<sha>` 与修改的问题，自动提交版本元信息并按需部署热更新（`-DesktopOnly` 或 `-Serve`，均带 `-Relaunch`）；③ 若仓库已配置远端则自动 `git push`；严禁自动强推（`--force`）或破坏性清理。

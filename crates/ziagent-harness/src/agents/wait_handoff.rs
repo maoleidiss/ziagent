@@ -305,23 +305,32 @@ pub(super) fn build_wait_result(
     timed_out: bool,
 ) -> Value {
     if !multi {
-        return wait_target_view(rt, caller, &targets[0]);
+        let mut agent = wait_target_view(rt, caller, &targets[0]);
+        agent["timed_out"] = json!(timed_out);
+        return agent;
     }
     let mut agents = Vec::with_capacity(targets.len());
     let mut completed = Vec::new();
+    let mut unsuccessful = Vec::new();
     let mut pending = Vec::new();
     for target in targets {
+        let agent = wait_target_view(rt, caller, target);
         if wait_target_done(rt, target) {
-            completed.push(target.agent_id.clone());
+            // Keep completed as the compatibility set of all settled IDs, not just successes.
+            completed.push(&target.agent_id);
+            if matches!(agent["task"]["status"].as_str(), Some("failed" | "cancelled" | "interrupted")) {
+                unsuccessful.push(&target.agent_id);
+            }
         } else {
-            pending.push(target.agent_id.clone());
+            pending.push(&target.agent_id);
         }
-        agents.push(wait_target_view(rt, caller, target));
+        agents.push(agent);
     }
     let all_done = pending.is_empty();
     json!({
         "agents": agents,
         "completed": completed,
+        "unsuccessful": unsuccessful,
         "pending": pending,
         "all_done": all_done,
         "timed_out": timed_out,
@@ -387,7 +396,7 @@ pub(super) fn handle_wait(
                 initially_active: false,
             });
         } else {
-            return Err("agent not found".into());
+            return Err(format!("wait: agent {req_id:?} not found; use spawned IDs or @handles, not failed shards"));
         }
     }
 

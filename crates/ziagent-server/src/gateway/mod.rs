@@ -859,7 +859,7 @@ impl ChannelRuntime {
         });
     }
 
-    pub(super) async fn notify_delivery(
+    async fn notify_delivery(
         &self,
         session_name: &str,
         platform: &str,

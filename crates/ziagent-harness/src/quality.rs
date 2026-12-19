@@ -1636,7 +1636,7 @@ pub fn project_quality_view(
         .get::<PinnedConstraints>(agent)
         .map_or(0, |c| c.items.len() as u32);
     let verified = q.verification_passes > 0
-        || strat.is_some_and(|s| s.last_verified_turn.is_some() && !s.mutated_source_in_turn);
+        && strat.is_none_or(|s| !s.mutated_source_in_turn && s.dirty_files.is_empty());
     SessionQualityView {
         verified,
         verification_passes: q.verification_passes,

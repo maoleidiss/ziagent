@@ -12,7 +12,6 @@ pub(crate) enum OpenAiProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpenAiPromptCachePolicy {
     pub(crate) ttl: Option<&'static str>,
-    pub(crate) controlled_message_count: usize,
 }
 
 pub(crate) fn requires_explicit_cache(model_name: &str) -> bool {
@@ -56,51 +55,23 @@ pub(crate) fn openai_prompt_cache_policy(
         return None;
     }
 
-    let controlled_message_count = chat_req
+    // 只有模型名、没有断点或显式配置时，不应凭空注入缓存选项（包括撤下缓存键后）。
+    let placement = chat_req
         .messages
         .iter()
-        .filter(|message| {
-            message
-                .options
-                .as_ref()
-                .and_then(|options| options.cache_control.as_ref())
-                .is_some()
-        })
-        .count();
-
-    let has_explicit_placement = controlled_message_count > 0;
-    let has_general_cache_intent =
-        options.prompt_cache_key().is_some() || options.cache_control().is_some();
-
-    if !has_explicit_placement && has_general_cache_intent {
+        .find_map(|message| message.options.as_ref()?.cache_control.as_ref());
+    if placement.is_none()
+        && (!extra_explicit
+            || options.prompt_cache_key().is_some()
+            || options.cache_control().is_some())
+    {
         return None;
     }
 
-    let has_cache_control = has_explicit_placement || options.cache_control().is_some();
-    let ttl = has_cache_control.then(|| openai_prompt_cache_ttl_from_request(chat_req, options));
-
     Some(OpenAiPromptCachePolicy {
-        ttl,
-        controlled_message_count,
+        ttl: options
+            .cache_control()
+            .or(placement)
+            .map(openai_prompt_cache_ttl),
     })
-}
-
-fn openai_prompt_cache_ttl_from_request(
-    chat_req: &ChatRequest,
-    options: &ChatOptionsSet<'_, '_>,
-) -> &'static str {
-    if let Some(cache_control) = options.cache_control() {
-        return openai_prompt_cache_ttl(cache_control);
-    }
-
-    if let Some(cache_control) = chat_req.messages.iter().find_map(|message| {
-        message
-            .options
-            .as_ref()
-            .and_then(|options| options.cache_control.as_ref())
-    }) {
-        return openai_prompt_cache_ttl(cache_control);
-    }
-
-    "30m"
 }

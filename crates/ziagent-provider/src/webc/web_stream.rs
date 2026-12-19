@@ -1,41 +1,26 @@
-use crate::webc::{StreamRequest as RequestBuilder, StreamResponse as Response};
-use bytes::Bytes;
-use futures::{Future, Stream};
-use std::collections::VecDeque;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
 use crate::error::{BoxError, Error as ProviderError};
-use crate::webc::FrameTap;
+use crate::webc::{StreamRequest as RequestBuilder, StreamResponse as Response};
+use bytes::{Buf, Bytes};
+use futures::{Future, Stream};
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 
+#[derive(Default)]
 #[allow(clippy::type_complexity)]
 pub struct WebStream {
     reqwest_builder: Option<RequestBuilder>,
     response_future: Option<Pin<Box<dyn Future<Output = Result<Response, BoxError>> + Send>>>,
     bytes_stream: Option<Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>>,
-    partial_message: Option<String>,
-    remaining_messages: Option<VecDeque<String>>,
-    utf8_carry: Vec<u8>,
-    frame_tap: Option<FrameTap>,
+    chunk: Bytes,
+    frame: Vec<u8>,
+    skip_lf: bool,
 }
 
 impl WebStream {
-    fn emit(&mut self, message: String) -> Poll<Option<Result<String, BoxError>>> {
-        if let Some(frame_tap) = self.frame_tap.as_mut() {
-            frame_tap.on_frame(None, &message);
-        }
-        Poll::Ready(Some(Ok(message)))
-    }
-
     pub fn new_with_sse(reqwest_builder: RequestBuilder) -> Self {
         Self {
             reqwest_builder: Some(reqwest_builder),
-            response_future: None,
-            bytes_stream: None,
-            partial_message: None,
-            remaining_messages: None,
-            utf8_carry: Vec::new(),
-            frame_tap: None,
+            ..Self::default()
         }
     }
 
@@ -99,8 +84,38 @@ impl WebStream {
             response.ttfb_us(),
             response.content_encoding().map(str::to_owned),
         );
-        self.bytes_stream = Some(Box::pin(response.bytes_stream()));
+        self.bytes_stream = Some(response.bytes_stream());
         Some(meta)
+    }
+
+    // CR 本身已是换行，立即处理；若下一个字节是 LF（即使在下一块），只吞一次。
+    // 换行是 ASCII，按字节扫描不必拼接 UTF-8 残片，完整帧交付时才校验一次。
+    fn frame_ready(&mut self) -> bool {
+        while !self.chunk.is_empty() {
+            if std::mem::take(&mut self.skip_lf) && self.chunk[0] == b'\n' {
+                self.chunk.advance(1);
+                continue;
+            }
+            let Some(end) = self.chunk.iter().position(|&b| matches!(b, b'\r' | b'\n')) else {
+                self.frame.extend_from_slice(&self.chunk);
+                self.chunk.clear();
+                break;
+            };
+            if end != 0 {
+                self.frame.reserve(end + 1);
+                self.frame.extend_from_slice(&self.chunk[..end]);
+            }
+            self.skip_lf = self.chunk[end] == b'\r';
+            self.chunk.advance(end + 1);
+            if self.frame.last() == Some(&b'\n') {
+                self.frame.pop();
+                return true;
+            }
+            if !self.frame.is_empty() {
+                self.frame.push(b'\n');
+            }
+        }
+        false
     }
 }
 
@@ -109,225 +124,93 @@ impl Stream for WebStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-
-        let remaining_message = this
-            .remaining_messages
-            .as_mut()
-            .and_then(|msgs| msgs.pop_front());
-        if let Some(msg) = remaining_message {
-            return this.emit(msg);
+        if this.bytes_stream.is_none() {
+            ready!(this.poll_open(cx)).transpose()?;
         }
-
-        loop {
-            if let Some(ref mut fut) = this.response_future {
-                match Pin::new(fut).poll(cx) {
-                    Poll::Ready(Ok(response)) => {
-                        if this.accept_or_queue_http_error(response).is_none() {
-                            continue;
-                        }
+        while !this.frame_ready() {
+            let Some(stream) = this.bytes_stream.as_mut() else {
+                return Poll::Ready(None);
+            };
+            match ready!(stream.as_mut().poll_next(cx)) {
+                Some(Ok(bytes)) => this.chunk = bytes,
+                Some(Err(err)) => {
+                    this.bytes_stream = None;
+                    return Poll::Ready(Some(Err(err)));
+                }
+                None => {
+                    this.bytes_stream = None;
+                    if this.frame.is_empty() {
+                        return Poll::Ready(None);
                     }
-                    Poll::Ready(Err(e)) => {
-                        this.response_future = None;
-                        return Poll::Ready(Some(Err(e)));
-                    }
-                    Poll::Pending => return Poll::Pending,
+                    break; // 兼容未以空行结尾的最后一帧。
                 }
             }
-
-            if let Some(ref mut stream) = this.bytes_stream {
-                match stream.as_mut().poll_next(cx) {
-                    Poll::Ready(Some(Ok(bytes))) => {
-                        let mut raw = std::mem::take(&mut this.utf8_carry);
-                        raw.extend_from_slice(&bytes);
-
-                        let valid_up_to = match std::str::from_utf8(&raw) {
-                            Ok(_) => raw.len(),
-                            Err(e) => {
-                                if e.error_len().is_some() {
-                                    this.bytes_stream = None;
-                                    let error =
-                                        match decode_with_partial(this.partial_message.take(), raw)
-                                        {
-                                            Err(error) => Box::new(error) as BoxError,
-                                            Ok(_) => Box::new(e) as BoxError,
-                                        };
-                                    return Poll::Ready(Some(Err(error)));
-                                }
-                                e.valid_up_to()
-                            }
-                        };
-
-                        let (valid, carry) = raw.split_at(valid_up_to);
-                        this.utf8_carry = carry.to_vec();
-
-                        let buff_string = std::str::from_utf8(valid)
-                            .map_err(|e| Box::new(e) as BoxError)?
-                            .to_owned();
-
-                        let buff_response =
-                            process_buff_string_sse(buff_string, &mut this.partial_message);
-
-                        let BuffResponse {
-                            mut first_message,
-                            next_messages,
-                            candidate_message,
-                        } = buff_response?;
-
-                        if let Some(next_messages) = next_messages {
-                            this.remaining_messages
-                                .get_or_insert(VecDeque::new())
-                                .extend(next_messages);
-                        }
-
-                        if let Some(candidate_message) = candidate_message {
-                            if this.partial_message.is_some() {
-                                tracing::warn!("ZiAgent SSE 存在未结束的片段");
-                            }
-                            this.partial_message = Some(candidate_message);
-                        }
-
-                        if let Some(first_message) = first_message.take() {
-                            return this.emit(first_message);
-                        } else {
-                            continue;
-                        }
-                    }
-                    Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
-                    Poll::Ready(None) => {
-                        this.bytes_stream = None;
-                        let carry = std::mem::take(&mut this.utf8_carry);
-                        let partial = if carry.is_empty() {
-                            this.partial_message.take()
-                        } else {
-                            match decode_with_partial(this.partial_message.take(), carry) {
-                                Ok(partial) => Some(partial),
-                                Err(error) => return Poll::Ready(Some(Err(Box::new(error)))),
-                            }
-                        };
-                        if let Some(partial) = partial
-                            && !partial.is_empty()
-                        {
-                            return this.emit(partial);
-                        }
-                    }
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-
-            if let Some(reqwest_builder) = this.reqwest_builder.take() {
-                let fut = async move { reqwest_builder.send().await };
-                this.response_future = Some(Box::pin(fut));
-                continue;
-            }
-
-            return Poll::Ready(None);
         }
+        let decoded = String::from_utf8(std::mem::take(&mut this.frame)).map_err(|err| {
+            this.bytes_stream = None;
+            this.chunk.clear();
+            Box::new(err) as BoxError
+        });
+        Poll::Ready(Some(decoded))
     }
 }
 
-struct BuffResponse {
-    first_message: Option<String>,
-    next_messages: Option<Vec<String>>,
-    candidate_message: Option<String>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::{StreamExt, TryStreamExt, stream};
 
-/// 线性 O(N) SSE 帧规范化与切分（避免跨大包重复全缓冲 `.replace()` 与 `format!` 导致的 O(N²) 退化）。
-fn process_buff_string_sse(
-    buff_string: String,
-    partial_message: &mut Option<String>,
-) -> Result<BuffResponse, crate::webc::Error> {
-    let mut buf = partial_message.take().unwrap_or_default();
-    let old_len = buf.len();
-    let mut slice = buff_string.as_str();
-
-    // 处理上次以裸 `\r` 结尾且本次紧接 `\n` 的跨分片 CRLF 边界
-    if buf.ends_with('\r') {
-        buf.pop();
-        buf.push('\n');
-        if let Some(rest) = slice.strip_prefix('\n') {
-            slice = rest;
+    fn chunks(parts: &[&[u8]]) -> WebStream {
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|p| Ok(Bytes::copy_from_slice(p)))
+            .collect();
+        WebStream {
+            bytes_stream: Some(Box::pin(stream::iter(parts))),
+            ..WebStream::default()
         }
     }
 
-    if !slice.contains('\r') {
-        buf.push_str(slice);
-    } else {
-        buf.reserve(slice.len());
-        let bytes = slice.as_bytes();
-        let mut i = 0;
-        let mut copy_from = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'\r' {
-                if copy_from < i {
-                    buf.push_str(&slice[copy_from..i]);
-                }
-                if i + 1 < bytes.len() {
-                    buf.push('\n');
-                    i += if bytes[i + 1] == b'\n' { 2 } else { 1 };
-                    copy_from = i;
-                } else {
-                    // 保留块尾裸 `\r` 待下一分片判定是否为 CRLF
-                    buf.push('\r');
-                    copy_from = bytes.len();
-                    break;
-                }
-            } else {
-                i += 1;
-            }
+    #[tokio::test]
+    async fn sse_frames_are_independent_of_chunk_boundaries() {
+        let wire = "data: 你好🦀\r\n\r\nevent: tick\rdata: 2\r\rdata: 3\n\ndata: tail".as_bytes();
+        let expected = [
+            "data: 你好🦀",
+            "event: tick\ndata: 2",
+            "data: 3",
+            "data: tail",
+        ];
+        for i in 0..=wire.len() {
+            let frames = chunks(&[&wire[..i], &wire[i..]])
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+            assert_eq!(frames, expected, "split at byte {i}");
         }
-        if copy_from < bytes.len() {
-            buf.push_str(&slice[copy_from..]);
-        }
+        let bytes = wire.chunks(1).collect::<Vec<_>>();
+        assert_eq!(
+            chunks(&bytes).try_collect::<Vec<_>>().await.unwrap(),
+            expected
+        );
     }
 
-    let mut messages: Vec<String> = Vec::new();
-    let mut seg_start = 0usize;
-    // `\n` 是 ASCII 单字节字符，回退 1 字节仍保证处于合法 UTF-8 边界
-    let mut search_from = if old_len > 0 && buf.as_bytes().get(old_len - 1) == Some(&b'\n') {
-        old_len - 1
-    } else {
-        old_len.min(buf.len())
-    };
-    while let Some(rel) = buf[search_from..].find("\n\n") {
-        let sep = search_from + rel;
-        if sep > seg_start {
-            messages.push(buf[seg_start..sep].to_owned());
-        }
-        seg_start = sep + 2;
-        search_from = seg_start;
+    #[tokio::test]
+    async fn sse_reads_one_frame_at_a_time_and_stops_on_invalid_utf8() {
+        let mut frames = chunks(&[b"data: ok\n\ndata: \xff\n\ndata: unreachable\n\n"]);
+        assert_eq!(frames.next().await.unwrap().unwrap(), "data: ok");
+        assert_eq!(
+            frames.chunk.as_ref(),
+            b"data: \xff\n\ndata: unreachable\n\n"
+        );
+        assert!(frames.next().await.unwrap().is_err());
+        assert!(frames.next().await.is_none());
     }
 
-    let candidate_message = if seg_start == 0 {
-        Some(buf)
-    } else if seg_start < buf.len() {
-        Some(buf[seg_start..].to_owned())
-    } else {
-        Some(String::new())
-    };
-
-    let mut first_message = None;
-    let mut next_messages = None;
-    if !messages.is_empty() {
-        let mut iter = messages.into_iter();
-        first_message = iter.next();
-        let rest: Vec<String> = iter.collect();
-        if !rest.is_empty() {
-            next_messages = Some(rest);
-        }
+    #[tokio::test]
+    async fn sse_truncated_utf8_is_an_error_not_a_partial_frame() {
+        let mut frames = chunks(&[b"data: ok\n\n", b"data: \xf0\x9f"]);
+        assert_eq!(frames.next().await.unwrap().unwrap(), "data: ok");
+        assert!(frames.next().await.unwrap().is_err());
+        assert!(frames.next().await.is_none());
     }
-
-    Ok(BuffResponse {
-        first_message,
-        next_messages,
-        candidate_message,
-    })
-}
-
-fn decode_with_partial(
-    partial_message: Option<String>,
-    raw: Vec<u8>,
-) -> Result<String, std::string::FromUtf8Error> {
-    let mut bytes = partial_message.map(String::into_bytes).unwrap_or_default();
-    bytes.extend_from_slice(&raw);
-    String::from_utf8(bytes)
 }

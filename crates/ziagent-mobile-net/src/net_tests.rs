@@ -58,3 +58,98 @@ fn coalesce_rejects_cross_epoch_deltas() {
     assert_eq!(v["delta"]["partial_text_append"].as_str(), Some("AB"));
     assert_eq!(v["delta"]["subscription_epoch"].as_u64(), Some(7));
 }
+
+#[tokio::test]
+async fn switching_hosts_drops_old_writer_and_restores_only_current_subscription() {
+    let client = Arc::new(MobileNetClient::new_loopback_for_test());
+    for id in ["a", "b"] {
+        let cfg: LinkConfig = serde_json::from_value(serde_json::json!({
+            "peer_endpoint_id":id, "device_token":"fixture", "session_id":"previous"
+        })).unwrap();
+        client.hosts.lock().await.insert(id.to_owned(), cfg);
+    }
+    client.switch_host("a", Some(" explicit ".into())).await.unwrap();
+    assert_eq!(client.hosts.lock().await["a"].session_id.as_deref(), Some("explicit"));
+    client.subscribe_session_with_rev(Some("new".into()), Some(8)).await;
+    let (tx, mut rx) = mpsc::channel(1);
+    *client.push_ctrl.lock().await = Some(tx);
+    let generation = client.push_gen.load(Ordering::Acquire);
+    client.events.push_all(r#"{"type":"session","session_id":"old-host"}"#);
+    client.switch_host("b", None).await.unwrap();
+    for slot in 0..2 {
+        assert!(client.poll_batch(slot, 0, 64).iter().all(|v| !v.contains("old-host")));
+    }
+    let (stale, _) = mpsc::channel(24);
+    assert!(client.prepare_push(generation, &stale).await.is_none());
+    assert!(client.push_ctrl.lock().await.is_none());
+    assert_ne!(client.push_gen.load(Ordering::Acquire), generation);
+    assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    client.switch_host("a", None).await.unwrap();
+    assert_eq!(*client.subscribed_sessions.lock().await, ["new"]);
+    client.unsubscribe_session_id("new").await;
+    client.switch_host("b", None).await.unwrap();
+    client.switch_host("a", None).await.unwrap();
+    assert!(client.subscribed_sessions.lock().await.is_empty());
+    assert!(client.settled_revs.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn reconnect_replays_in_slot_order_before_live_controls() {
+    let client = MobileNetClient::new_loopback_for_test();
+    *client.config.lock().await = Some(serde_json::from_value(json!({
+        "peer_endpoint_id":"a", "device_token":"fixture"
+    })).unwrap());
+    for i in 1..=9 {
+        client.subscribe_session_with_rev(Some(format!("s{i}")), Some(i)).await;
+    }
+    client.subscribe_group("g".into()).await;
+    let (tx, mut rx) = mpsc::channel(24);
+    let auth = client.prepare_push(0, &tx).await.unwrap();
+    // Nine subscriptions in eight slots evict s1. Auth occupies the oldest retained
+    // slot, without changing which session the user selected.
+    assert_eq!(auth.session_id.as_deref(), Some("s2"));
+    assert_eq!(auth.known_rev, Some(2));
+    assert_eq!(client.config.lock().await.as_ref().unwrap().session_id.as_deref(), Some("s9"));
+    client.unsubscribe_session_id("s9").await;
+    client.unsubscribe_group("g").await;
+    client.apply_push_control(json!({"op":"ping", "ts":123})).await;
+    for i in 3..=9 {
+        assert_eq!(rx.try_recv().unwrap(), json!({
+            "op":"subscribe_session", "session_id":format!("s{i}"), "known_rev":i
+        }));
+    }
+    assert_eq!(rx.try_recv().unwrap(), json!({"op":"subscribe_group", "group_id":"g"}));
+    assert_eq!(rx.try_recv().unwrap(), json!({"op":"unsubscribe_session", "session_id":"s9"}));
+    assert_eq!(rx.try_recv().unwrap(), json!({"op":"unsubscribe_group", "group_id":"g"}));
+    assert_eq!(rx.try_recv().unwrap(), json!({"op":"ping", "ts":123}));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn saturated_writer_is_invalidated_and_latest_state_replayed() {
+    let client = MobileNetClient::new_loopback_for_test();
+    *client.config.lock().await = Some(serde_json::from_value(json!({
+        "peer_endpoint_id":"a", "device_token":"fixture"
+    })).unwrap());
+    let (tx, _rx) = mpsc::channel(1);
+    client.prepare_push(0, &tx).await.unwrap();
+    client.subscribe_session(Some("old".into())).await;
+    tokio::time::timeout(Duration::from_secs(1), client.unsubscribe_session_id("old")).await.unwrap();
+    assert!(client.push_ctrl.lock().await.is_none());
+    client.subscribe_session(Some("new".into())).await;
+    let (fresh, mut rx) = mpsc::channel(24);
+    let auth = client.prepare_push(1, &fresh).await.unwrap();
+    assert_eq!(auth.session_id.as_deref(), Some("new"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn coalesce_keeps_first_base_and_rejects_invalid_ranges() {
+    let first = r#"{"type":"delta","session_id":"s","delta":{"seq":4,"seq_min":3,"base_seq":2}}"#;
+    let next = r#"{"type":"delta","session_id":"s","delta":{"seq":5,"seq_min":5,"base_seq":4}}"#;
+    let merged = try_coalesce_delta_json(first, next).unwrap();
+    let frame: Value = serde_json::from_str(&merged).unwrap();
+    assert_eq!(frame["delta"], json!({"seq":5,"seq_min":3,"base_seq":2}));
+    assert!(try_coalesce_delta_json(first, &next.replace("base_seq\":4", "base_seq\":3")).is_none());
+    assert!(try_coalesce_delta_json(first, &next.replace("seq\":5", "seq\":4")).is_none());
+}

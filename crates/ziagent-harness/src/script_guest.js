@@ -168,7 +168,7 @@
       throw new Error(`single tool arguments exceed ${MAX_SINGLE_ARG_BYTES} bytes; split into smaller calls`);
     }
     if (pendingBytes + payload.length > MAX_PENDING_BYTES) {
-      throw new Error('pending tool arguments exceed 8 MiB; use mapLimit/batch to stream waves');
+      throw new Error(`pending tool arguments exceed ${MAX_PENDING_BYTES} chars; use mapLimit/batch to stream waves`);
     }
     const id = ++serial;
     pendingBytes += payload.length;
@@ -393,6 +393,18 @@
     }
     await Promise.all(workers);
     return out;
+  };
+  // Bounded all-settled: preserve input order and keep working after a bad item.
+  globalThis.mapSettled = async (items, fn, limit = __zi_parallel) => {
+    if (typeof fn !== 'function') throw new TypeError('mapSettled requires a callback function');
+    return globalThis.mapLimit(items, async (item, idx) => {
+      try {
+        return {status: 'fulfilled', value: await fn(item, idx)};
+      } catch (error) {
+        if (error instanceof __ZiExit) throw error;
+        return {status: 'rejected', reason: String(error?.message || error)};
+      }
+    }, limit);
   };
   globalThis.batch = async (items, size, fn) => {
     const list = Array.from(items ?? []);

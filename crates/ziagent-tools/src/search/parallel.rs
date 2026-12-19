@@ -39,10 +39,7 @@ pub(super) fn find_local_parallel(
 
     match stat {
         crate::workspace::Stat::Missing => {
-            return Err(ToolExecutionError::not_found(format!(
-                "{}: not found",
-                root.display()
-            )));
+            return Err(crate::workspace::text_error(&root.to_string_lossy(), ErrorKind::NotFound.into()));
         }
         crate::workspace::Stat::File { .. } => {
             let mut found = Found::default();

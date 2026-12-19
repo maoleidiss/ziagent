@@ -154,6 +154,63 @@ fn long_session_stays_hot_after_completion_and_reuses_same_entity() {
 }
 
 #[test]
+fn wait_distinguishes_settled_failures_from_pending_or_successful_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open_live(dir.path(), MockCompletionModel::from_stream_turns([text_turn("ok")]));
+    let rt = s.harness.rt_mut();
+    let req = call(rt, s.agent, 118);
+    let mut archive = ArchivedAgents::default();
+    for status in ["completed", "cancelled", "failed", "interrupted"] {
+        archive.0.insert(status.to_owned(), json!({"agent_id":status, "task":{"status":status}}));
+    }
+    rt.store.insert(s.agent, archive);
+    let wait = serde_json::from_value(json!({"action":"wait","agent_ids":[
+        "completed","cancelled","failed","interrupted","failed"
+    ]})).unwrap();
+    let out = handle_wait(rt, &req, &wait).unwrap().unwrap();
+    assert_eq!(out["completed"], json!(["completed","cancelled","failed","interrupted"]));
+    assert_eq!(out["unsuccessful"], json!(["cancelled","failed","interrupted"]));
+    assert_eq!(out["all_done"], true);
+    let single = serde_json::from_value(json!({"action":"wait","agent_id":"failed"})).unwrap();
+    assert_eq!(handle_wait(rt, &req, &single).unwrap().unwrap()["timed_out"], false);
+}
+
+#[test]
+fn mixed_batch_keeps_successful_ids_and_reports_only_failed_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = MockCompletionModel::from_stream_turns([text_turn("a"), text_turn("b")]);
+    let mut s = open_live(dir.path(), model);
+    let rt = s.harness.rt_mut();
+    let req = call(rt, s.agent, 117);
+    let args = serde_json::from_value(json!({"action":"spawn","batch_tasks":[
+        {"goal":"first", "handle":"alpha"}, {"goal":"collision", "handle":"alpha"},
+        {"goal":"last", "handle":"beta"}
+    ]})).unwrap();
+    let result = handle_spawn(rt, &req, &args).unwrap().unwrap();
+    assert_eq!(result["count"], 2);
+    assert_eq!(result["failed"][0]["shard"], 2);
+    assert!(result["failed"][0]["error"].as_str().unwrap().contains("taken"));
+    let ids: Vec<_> = result["spawned"].as_array().unwrap().iter()
+        .map(|v| v["agent_id"].as_str().unwrap()).collect();
+    assert_ne!(ids[0], ids[1]);
+    let poll = serde_json::from_value(json!({"action":"wait","agent_id":ids[0],"wait_ms":0})).unwrap();
+    assert_eq!(handle_wait(rt, &req, &poll).unwrap().unwrap()["timed_out"], true);
+    let wait = serde_json::from_value(json!({"action":"wait","agent_ids":ids,"wait_ms":0})).unwrap();
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        rt.step().unwrap();
+        maintain(rt);
+        let out = handle_wait(rt, &req, &wait).unwrap().unwrap();
+        if out["all_done"] == true {
+            assert_eq!(out["completed"], json!(ids));
+            break;
+        }
+        assert!(Instant::now() < until, "wait stalled: {out}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn bot_spawn_binds_existing_project_identity_without_implicit_creation() {
     let dir = tempfile::tempdir().unwrap();
     let model = MockCompletionModel::from_stream_turns([text_turn("done")]);

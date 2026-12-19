@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart';
@@ -11,7 +10,6 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:ziagent_ui_core/ziagent_ui_core.dart' show ZiImageMediaCodec;
 
 import '../l10n/strings.g.dart';
 import '../state/workbench_state.dart';
@@ -19,6 +17,7 @@ import '../theme/design_tokens.g.dart';
 import '../theme/icons.g.dart';
 import '../theme/zi_theme.dart';
 import 'drag_out_attachment.dart';
+import 'preview_raster.dart';
 import 'preview_table_view.dart';
 import 'preview_views.dart';
 import 'selectable_area.dart';
@@ -59,21 +58,13 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
   bool _svgHasError = false;
   String _lastValidSvg = '';
   String _loadedKey = '';
-  int? _imgWidth, _imgHeight, _fileBytes;
-  Uint8List? _rasterBytes;
-  // 非 SVG 预览持有的压缩源字节（与既有行为一致，常驻上限受 12 MB 读取上限约束）；
-  // 持久位图大小由 Image.memory 的 cacheWidth/Height 按显示尺寸约束（见 _cacheDimension）。
-  Size? _canvasLogicalSize;
-  bool _biggerDecodeScheduled = false;
+  int? _fileBytes;
+  ZiPreviewRaster? _raster;
   bool _loading = false;
   bool _failed = false;
   // readRemoteOrLocalBytes 默认上限为 12 MB：超过时本地读返回 null、远程读
   // 返回截断字节，解码失败必须明确提示「过大」而非误报「格式不支持」。
   static const int _previewFileCapBytes = 12 * 1024 * 1024;
-  // 显示尺寸降采样：解码目标 = 画布逻辑尺寸 × DPR × headroom，最长边封顶 4096 物理像素；
-  // headroom=2 保证适应视图下 200% 缩放内仍锐利，超过部分按封顶解码呈现（不再整图全分辨率常驻）。
-  static const int _maxDecodeDimension = 4096;
-  static const double _decodeHeadroom = 2.0;
   bool _tooLarge = false;
   int? _tooLargeBytes;
   // 同一 _loadedKey 的失败只允许自动强制重试一次（手动重试不限），
@@ -118,6 +109,7 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
       _failed = false;
       _tooLarge = false;
       _tooLargeBytes = null;
+      _fileBytes = null;
       _loading = true;
     });
     unawaited(_loadMedia());
@@ -188,9 +180,7 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
 
   void _syncSource() {
     _loadedKey = _computeKey(widget.preview);
-    _rasterBytes = null;
-    _imgWidth = null;
-    _imgHeight = null;
+    _raster = null;
     _fileBytes = null;
     _failed = false;
     _tooLarge = false;
@@ -206,96 +196,6 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
     unawaited(_loadMedia());
   }
 
-  double get _devicePixelRatio {
-    try {
-      final dpr = View.of(context).devicePixelRatio;
-      if (dpr.isFinite && dpr > 0) return dpr;
-    } catch (_) {}
-    return 1.0;
-  }
-
-  /// 探针解码的目标物理尺寸盒：优先当前画布逻辑尺寸，首帧布局前以窗口逻辑尺寸兜底。
-  ({int width, int height}) _decodeTargetBox() {
-    var box = _canvasLogicalSize;
-    if (box == null || !box.width.isFinite || !box.height.isFinite || box.width <= 0 || box.height <= 0) {
-      Size? windowBox;
-      try {
-        final view = View.of(context);
-        final physical = view.physicalSize;
-        if (physical.width > 0 && physical.height > 0) {
-          windowBox = Size(physical.width / view.devicePixelRatio, physical.height / view.devicePixelRatio);
-        }
-      } catch (_) {}
-      box = windowBox ?? const Size(1600, 1000);
-    }
-    final dpr = _devicePixelRatio;
-    int targetDim(double logical) {
-      final raw = (logical * dpr * _decodeHeadroom).ceil();
-      return raw.clamp(1, _maxDecodeDimension).toInt();
-    }
-
-    return (width: targetDim(box.width), height: targetDim(box.height));
-  }
-
-  /// 以目标宽度解码探针帧并返回实际解码尺寸：只给 targetWidth 时引擎按原图宽高比等比缩放；
-  /// 若缩放后高度仍超过目标高度盒，再按比例收窄目标宽度重解一次，避免双轴拉伸变形。
-  /// 原图不大于目标时返回原尺寸（不放大）。探针帧随即释放，仅保留尺寸供 cacheWidth 使用。
-  Future<({int width, int height})> _probeDecodedSize(Uint8List bytes, {required int targetWidth, required int targetHeight}) async {
-    final codec = await ui.instantiateImageCodec(bytes, targetWidth: targetWidth);
-    try {
-      final frame = await codec.getNextFrame();
-      var w = frame.image.width;
-      var h = frame.image.height;
-      frame.image.dispose();
-      if (h > targetHeight && w > 0) {
-        final narrower = math.max(1, (w * targetHeight) ~/ h);
-        final codec2 = await ui.instantiateImageCodec(bytes, targetWidth: narrower);
-        try {
-          final frame2 = await codec2.getNextFrame();
-          w = frame2.image.width;
-          h = frame2.image.height;
-          frame2.image.dispose();
-        } finally {
-          codec2.dispose();
-        }
-      }
-      return (width: w, height: h);
-    } finally {
-      codec.dispose();
-    }
-  }
-
-  /// Image.memory 的 cacheWidth/Height：按当前画布实时计算并量化到 256 网格（减少 resize 拖动时的反复解码），
-  /// 封顶 4096 且不超过已探针的解码尺寸（防止放大超过源图浪费内存）。画布未知时退回探针尺寸。
-  int? _cacheDimension(double logicalExtent, int? decodedExtent) {
-    if (decodedExtent == null || decodedExtent <= 0) return null;
-    if (!logicalExtent.isFinite || logicalExtent <= 0) return decodedExtent;
-    final raw = logicalExtent * _devicePixelRatio * _decodeHeadroom;
-    final capped = math.min(raw, _maxDecodeDimension.toDouble());
-    final quantized = ((capped / 256).ceil() * 256).toInt();
-    return math.min(quantized, decodedExtent);
-  }
-
-  /// 画布显著放大（如从小分屏切到全屏）后，已探针的解码尺寸可能远小于新的显示目标：
-  /// 目标最长边超过已解码最长边 1.5 倍且未达封顶时，推迟到帧末按新画布尺寸重探针重解码一次
-  /// （旧位图在重解完成前继续显示，不闪烁；加载中/失败/SVG 不触发，动画作为普通源字节重探针、
-  /// 显示仍由 cacheWidth 适配）。连续 resize 拖动期间以 _loading 与 _biggerDecodeScheduled 去重。
-  void _maybeReloadForLargerCanvas(double logicalWidth, double logicalHeight) {
-    if (_biggerDecodeScheduled || _loading || _failed || _rasterBytes == null || _imgWidth == null || _imgHeight == null) return;
-    final probedLongest = math.max(_imgWidth!, _imgHeight!);
-    if (probedLongest >= _maxDecodeDimension) return;
-    final desired = (math.max(logicalWidth, logicalHeight) * _devicePixelRatio * _decodeHeadroom).ceil().clamp(1, _maxDecodeDimension).toInt();
-    if (desired <= (probedLongest * 3) ~/ 2) return;
-    _biggerDecodeScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _biggerDecodeScheduled = false;
-      if (!mounted || _loading || _failed || _rasterBytes == null || _isSvg) return;
-      _loadGeneration++;
-      _loading = true;
-      unawaited(_loadMedia());
-    });
-  }
-
   Future<void> _loadMedia() async {
     final gen = _loadGeneration;
     final pr = widget.preview;
@@ -306,6 +206,7 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
         xml = utf8.decode(pr.imageBytes!, allowMalformed: true);
       } else if (xml.isEmpty && path.isNotEmpty) {
         final raw = await ref.read(workbenchProvider.notifier).readRemoteOrLocalBytes(path);
+        if (!mounted || gen != _loadGeneration) return;
         if (raw != null && raw.isNotEmpty) {
           _fileBytes = raw.length;
           xml = utf8.decode(raw, allowMalformed: true);
@@ -325,10 +226,8 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
     // 本地 _loading 初值已由 _syncSource/_retryAfterFailure 置位，此处同步 setState 纯属多余，
     // 且在 LayoutBuilder 布局期 inflation 的 initState 中同步 setState 会在调试模式触发
     // scheduleBuildFor 时机断言。
-    Uint8List? raw;
-    var fromFile = false;
     try {
-      raw = pr.imageBytes;
+      var raw = pr.imageBytes;
       if ((raw == null || raw.isEmpty) && path.isNotEmpty) {
         // 先 probe 本地文件真实大小：超过预览读取上限直接明确提示过大，
         // 避免拿被截断的字节去解码后误报「格式不支持」。
@@ -346,7 +245,6 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
           }
           return;
         }
-        fromFile = true;
         raw = await ref.read(workbenchProvider.notifier).readRemoteOrLocalBytes(path);
       }
       if (!mounted || gen != _loadGeneration) return;
@@ -355,40 +253,31 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
         return;
       }
       _fileBytes = raw.length;
-      final norm = await ZiImageMediaCodec.normalize(
-        raw,
-        fileName: pr.title.isNotEmpty ? pr.title : (path.isNotEmpty ? ziPathLeaf(path) : 'image.png'),
-        maxBytes: ZiImageMediaCodec.maxFallbackBytes,
-      );
-      final display = (norm != null && norm.bytes.isNotEmpty) ? norm.bytes : raw;
-      final target = _decodeTargetBox();
-      final probed = await _probeDecodedSize(display, targetWidth: target.width, targetHeight: target.height);
-      final w = probed.width;
-      final h = probed.height;
+      final raster = await ZiPreviewRaster.read(raw);
       if (!mounted || gen != _loadGeneration) return;
       setState(() {
-        _rasterBytes = display;
+        _raster = raster;
         _tooLarge = false;
         _tooLargeBytes = null;
-        _imgWidth = w;
-        _imgHeight = h;
         _loading = false;
       });
     } catch (_) {
       if (!mounted || gen != _loadGeneration) return;
-      // 远程/UNC 路径 probe 不到本地大小时，读取会被截断到恰好 12 MB，
-      // 解码失败且字节数达到上限即判定为过大，而非格式不支持。
-      final observed = raw?.length;
-      final tooLarge = observed != null && observed >= _previewFileCapBytes && (fromFile || observed > _previewFileCapBytes);
-      setState(() {
-        _loading = false;
-        _failed = true;
-        if (tooLarge) {
-          _tooLarge = true;
-          _tooLargeBytes = observed;
-        }
-      });
+      _failRaster();
     }
+  }
+
+  void _failRaster() {
+    // 远程/UNC 读取可能被截断到恰好 12 MB，此时解码失败仍提示过大。
+    final observed = _fileBytes ?? 0;
+    final fromFile = widget.preview.imageBytes?.isNotEmpty != true;
+    setState(() {
+      _raster = null;
+      _loading = false;
+      _failed = true;
+      _tooLarge = observed > _previewFileCapBytes || (fromFile && observed == _previewFileCapBytes);
+      _tooLargeBytes = _tooLarge ? observed : null;
+    });
   }
 
   void _applyScale(double next) {
@@ -748,19 +637,13 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
   }
 
   Widget _buildCanvasStage(ZiDesignPalette p, bool en, bool isSvg) {
-    // 记录画布逻辑尺寸供解码目标/cacheWidth 计算（布局期内仅赋值字段、不 setState）。
     return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth.isFinite && constraints.maxHeight.isFinite && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
-          _canvasLogicalSize = Size(constraints.maxWidth, constraints.maxHeight);
-          _maybeReloadForLargerCanvas(constraints.maxWidth, constraints.maxHeight);
-        }
-        return _buildCanvasStageContent(p, en, isSvg);
-      },
+      builder: (_, constraints) => _buildCanvasStageContent(p, en, isSvg, constraints.biggest),
     );
   }
 
-  Widget _buildCanvasStageContent(ZiDesignPalette p, bool en, bool isSvg) {
+  Widget _buildCanvasStageContent(ZiDesignPalette p, bool en, bool isSvg, Size canvas) {
+    final raster = _raster;
     Widget bgLayer;
     switch (_bgMode) {
       case _ImageBgMode.checker:
@@ -777,9 +660,9 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
       artwork = _looksLikeValidSvg(xml)
           ? SvgPicture.string(xml, fit: BoxFit.contain)
           : Text(en ? 'Invalid SVG markup' : '暂无法解析该 SVG 标记', style: TextStyle(color: p.muted));
-    } else if (_loading && _rasterBytes == null) {
+    } else if (_loading && raster == null) {
       artwork = ZiSpinIcon(size: 20, color: p.muted);
-    } else if (_failed || _rasterBytes == null) {
+    } else if (_failed || raster == null) {
       artwork = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -819,13 +702,20 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
         ],
       );
     } else {
-      final showPixelGrid = !_fitToView && _scale >= 8.0 && _imgWidth != null && _imgHeight != null;
+      final showPixelGrid = !_fitToView && _scale >= 8.0;
+      // 只调整缓存目标，不因画布变大或原图较小而重新读文件。
+      final target = raster.cacheSize(canvas, MediaQuery.devicePixelRatioOf(context));
       artwork = Image.memory(
-        _rasterBytes!,
-        // 持久解码按当前显示尺寸降采样（含 DPR 与 headroom，封顶 4096），动画图片同样走该路径；
-        // 画布尺寸变化时 Image 按新 cacheWidth/Height 重解（量化后至多 256 一档）。
-        cacheWidth: _cacheDimension(_canvasLogicalSize?.width ?? double.infinity, _imgWidth),
-        cacheHeight: _cacheDimension(_canvasLogicalSize?.height ?? double.infinity, _imgHeight),
+        raster.bytes,
+        cacheWidth: target.width,
+        cacheHeight: target.height,
+        errorBuilder: (_, _, _) {
+          // 图片头合法但帧数据损坏时，沿用重试入口；过期失败不覆盖新图。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && identical(_raster, raster)) _failRaster();
+          });
+          return const SizedBox.shrink();
+        },
         fit: BoxFit.contain,
         gaplessPlayback: true,
         filterQuality: showPixelGrid ? FilterQuality.none : FilterQuality.medium,
@@ -837,7 +727,7 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
             artwork,
             Positioned.fill(
               child: IgnorePointer(
-                child: CustomPaint(painter: _PixelGridPainter(cols: _imgWidth!, rows: _imgHeight!)),
+                child: CustomPaint(painter: _PixelGridPainter(cols: raster.width, rows: raster.height)),
               ),
             ),
           ],
@@ -877,7 +767,7 @@ class _ZiImagePreviewViewState extends ConsumerState<ZiImagePreviewView> {
 
   Widget _buildStatusFooter(ZiDesignPalette p, bool en, bool isSvg, String path) {
     final parts = <String>[
-      if (!isSvg && _imgWidth != null && _imgHeight != null) '${_imgWidth!} × ${_imgHeight!} px',
+      if (!isSvg && _raster != null) '${_raster!.width} × ${_raster!.height} px',
       if (_fileBytes != null) _fmtBytes(_fileBytes!),
       if (_tooLarge) en ? 'Too large (>12 MB)' : '图片过大 (>12 MB)',
       if (!_fitToView && _scale >= 8.0 && !isSvg) en ? 'Pixel grid active' : '像素网格视图 (8x+)',

@@ -1,6 +1,10 @@
 //! Goal 目标声明、状态提示词叠加、工具门禁与证据观察。
 use super::*;
 
+#[cfg(test)]
+#[path = "verification_tests.rs"]
+mod verification_tests;
+
 pub fn declare_goal(
     rt: &mut Runtime,
     agent: Entity,
@@ -156,6 +160,7 @@ pub fn evaluation_busy(rt: &Runtime, agent: Option<Entity>) -> bool {
 pub fn keeps_run_open(rt: &Runtime, agent: Entity) -> bool {
     let verifier_pending = rt.store.get::<StrategyState>(agent).is_some_and(|s| {
         (s.verify_gate_enabled || s.has_verifier_rules)
+            && s.goal.is_none()
             && s.mutated_source_in_turn
             && s.pre_stop_verify_turns_used == 0
             && rt
@@ -207,9 +212,9 @@ pub fn begin_task(rt: &mut Runtime, agent: Entity) {
         state.tool_fail_streak.clear();
         state.struggle_hint = None;
         state.has_verifier_rules = has_rules;
-        state.mutated_source_in_turn = false;
-        state.pre_stop_verify_turns_used = 0;
         if !continue_run {
+            state.mutated_source_in_turn = false;
+            state.pre_stop_verify_turns_used = 0;
             state.reframe_required = false;
         }
     }
@@ -486,6 +491,66 @@ pub(super) fn gate(rt: &mut Runtime, ctx: &GateContext<'_>) -> GateVerdict {
     }
 }
 
+// 只有最后一次写入结算之后启动的作业能核验当前版本；值表示命令本身是否是检查。
+pub(super) struct VerificationWindow {
+    since: std::time::Instant,
+    pub(super) jobs: BTreeMap<String, bool>,
+}
+
+fn check_command(args: &serde_json::Map<String, Value>) -> bool {
+    let cmd = args.get("command").and_then(Value::as_str).unwrap_or_default();
+    if (!cmd.is_empty() && (args.contains_key("program") || args.contains_key("args")))
+        || cmd.contains([';', '|', '&', '\n', '\r', '`', '$', '>', '<', '#'])
+    {
+        return false;
+    }
+    let mut words = cmd.split_whitespace()
+        .chain(args.get("program").and_then(Value::as_str))
+        .chain(args.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str));
+    let Some(bin) = words.next().and_then(|w| w.rsplit(['/', '\\']).next()) else { return false };
+    let bin = bin.strip_suffix(".exe").unwrap_or(bin);
+    if words.clone().any(|w| matches!(w, "--help" | "-h" | "--version" | "--list" | "--dry-run" | "--collect-only")) {
+        return false;
+    }
+    let mut sub = words.next().unwrap_or_default();
+    if matches!(bin, "npm" | "pnpm" | "yarn" | "bun") && sub == "run" {
+        sub = words.next().unwrap_or_default();
+    }
+    matches!((bin, sub),
+        ("cargo", "test" | "check" | "clippy" | "build")
+        | ("dart" | "flutter", "analyze" | "test" | "build")
+        | ("go", "test" | "vet" | "build")
+        | ("npm" | "yarn" | "pnpm" | "bun", "test" | "lint" | "check" | "build" | "typecheck")
+        | ("make" | "dotnet", "test" | "check" | "build")
+        | ("pytest" | "vitest" | "tsc" | "eslint", _)
+        | ("npx", "vitest" | "tsc" | "eslint" | "jest"))
+        || (bin == "cargo" && sub == "fmt" && words.any(|w| w == "--check"))
+        || (matches!(bin, "python" | "python3") && sub == "-m" && matches!(words.next(), Some("pytest" | "unittest")))
+}
+
+fn verify_passed(checks: &Value, window: &VerificationWindow, state: &StrategyState) -> bool {
+    let Some(checks) = checks.as_array().filter(|c| !c.is_empty()) else { return false };
+    let mut job_passed = false;
+    for check in checks {
+        if check["status"] != "pass" { return false; }
+        match check["kind"].as_str() {
+            Some("job_exit") if check["exit_code"] == 0 && check["expected_code"] == 0
+                && check["job_status"] == "completed"
+                && check["job_id"].as_str().and_then(|id| window.jobs.get(id)) == Some(&true) => job_passed = true,
+            Some("file_hash") if check["path"].is_string()
+                && check["observed_hash"].as_str().zip(check["expected_hash"].as_str()).is_some_and(|(hash, prefix)| {
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                        && (8..=64).contains(&prefix.len()) && hash[..prefix.len()].eq_ignore_ascii_case(prefix)
+                }) => (),
+            _ => return false,
+        }
+    }
+    job_passed || (!state.dirty_files.is_empty() && state.dirty_files.iter().all(|(path, hash)| {
+        checks.iter().any(|c| c["path"] == ziagent_tools::clean_path_str(&path.to_string_lossy())
+            && (hash.is_empty() || c["observed_hash"] == *hash))
+    }))
+}
+
 pub(super) fn observe(rt: &mut Runtime, settled: &SettledEffect<'_>) {
     let Some(call) = settled.tool_call else {
         return;
@@ -567,8 +632,8 @@ pub(super) fn observe(rt: &mut Runtime, settled: &SettledEffect<'_>) {
         return;
     };
     let tool = call.function.name.as_str();
-    // 跟踪本轮是否改动了源码/配置且后续尚未运行验证命令，供 Pre-Stop 单次核验门禁判断。
-    if !skipped && settled.agent == agent {
+    // PTC 与 tool_search 的真实内层调用也逐条经过此钩子，不采信脚本源码、计数或自报结果。
+    if !skipped && settled.agent == agent && (tool == "bash" || success && matches!(tool, "write" | "edit" | "verify")) {
         let args = &call.function.arguments;
         let is_source_path = |p: &str| {
             let lower = p.to_ascii_lowercase();
@@ -579,91 +644,62 @@ pub(super) fn observe(rt: &mut Runtime, settled: &SettledEffect<'_>) {
             .iter()
             .any(|ext| lower.ends_with(ext))
         };
-        if success {
-            let mutated_source = match tool {
-                "write" | "edit" => args
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_source_path),
-                "ptc" => args
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains("tools.write") || c.contains("tools.edit") || c.contains("'write'") || c.contains("'edit'")),
-                _ => false,
-            };
-            let verification_passed = match tool {
-                "bash" => {
-                    let cmd_blob = format!(
-                        "{} {} {}",
-                        args.get("program").and_then(Value::as_str).unwrap_or(""),
-                        args.get("command").and_then(Value::as_str).unwrap_or(""),
-                        args.get("args").map(|v| v.to_string()).unwrap_or_default()
-                    )
-                    .to_ascii_lowercase();
-                    let is_verify_cmd = [
-                        "test", "check", "clippy", "analyze", "build", "lint", "pytest",
-                        "vitest", "tsc", "rustc", "go vet", "fmt", "verify",
-                    ]
-                    .iter()
-                    .any(|kw| cmd_blob.contains(kw));
-                    if !is_verify_cmd {
-                        false
-                    } else {
-                        // 仅当真实退出码为 0（无非零 exit_code 且未失败）时才清除 dirty_files。
-                        let (raw_out, _) = crate::rich_results::project(result.output().as_content());
-                        let exit_ok = serde_json::from_str::<Value>(&raw_out)
-                            .ok()
-                            .and_then(|v| {
-                                v.pointer("/job/exit_code")
-                                    .or_else(|| v.get("exit_code"))
-                                    .and_then(Value::as_i64)
-                            })
-                            .is_none_or(|code| code == 0);
-                        exit_ok
-                    }
-                }
-                "ptc" => args
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains("test") || c.contains("check") || c.contains("analyze")),
-                _ => false,
-            };
-            if mutated_source {
-                let mut touched: Vec<(std::path::PathBuf, String)> = Vec::new();
-                if let Some(facts) = settled.facts
-                    && let Ok(Some(FilesChanged(writes))) = facts.get::<FilesChanged>()
-                {
-                    for ch in writes {
-                        if is_source_path(&ch.path) {
-                            let h = ch
-                                .after
-                                .and_then(|st| st.hash)
-                                .map(|h| h.0)
-                                .unwrap_or_default();
-                            touched.push((std::path::PathBuf::from(ch.path), h));
-                        }
-                    }
-                }
-                if touched.is_empty()
-                    && let Some(p) = args.get("path").and_then(Value::as_str)
-                {
-                    touched.push((std::path::PathBuf::from(p), String::new()));
-                }
-                if let Some(s) = rt.store.get_mut::<StrategyState>(agent) {
-                    s.mutated_source_in_turn = true;
-                    for (p, h) in touched {
-                        s.dirty_files.insert(p, h);
-                    }
-                }
-            } else if verification_passed
-                && let Some(s) = rt.store.get_mut::<StrategyState>(agent)
+        if matches!(tool, "write" | "edit") {
+            let mut touched = BTreeMap::new();
+            if let Some(facts) = settled.facts
+                && let Ok(Some(FilesChanged(writes))) = facts.get::<FilesChanged>()
             {
-                let was_dirty = s.mutated_source_in_turn || !s.dirty_files.is_empty();
+                for ch in writes.into_iter().filter(|ch| is_source_path(&ch.path)) {
+                    let hash = ch.after.and_then(|st| st.hash).map(|h| h.0).unwrap_or_default();
+                    touched.insert(std::path::PathBuf::from(ch.path), hash);
+                }
+            } else if let Some(path) = args.get("path").and_then(Value::as_str).filter(|p| is_source_path(p)) {
+                touched.insert(path.into(), String::new());
+            }
+            if !touched.is_empty() {
+                ensure(rt, agent);
+                let s = rt.store.get_mut::<StrategyState>(agent).unwrap();
+                s.mutated_source_in_turn = true;
+                s.dirty_files.extend(touched);
+                if let Some(g) = s.goal.as_mut().filter(|g| goal_active(g)) {
+                    g.evidence.retain(|e| !e.reference.starts_with("job:"));
+                }
+                rt.store.insert(agent, VerificationWindow { since: std::time::Instant::now(), jobs: BTreeMap::new() });
+            }
+        } else if let Some(window) = rt.store.get::<VerificationWindow>(agent)
+            && settled.created_at > window.since
+            && let Some(s) = rt.store.get::<StrategyState>(agent)
+            && (!s.dirty_files.is_empty() || s.goal.as_ref().is_some_and(goal_active))
+        {
+            let output = result.output();
+            let parsed = output.as_text().and_then(|t| serde_json::from_str::<Value>(t).ok());
+            let page = output.as_json().or(parsed.as_ref()).unwrap_or(&Value::Null);
+            let passed = if tool == "verify" {
+                verify_passed(&page["checks"], window, s)
+            } else if args.get("action").is_none_or(|a| a == "exec")
+                && let Some(id) = page["job"]["id"].as_str()
+            {
+                let check = success && check_command(args);
+                // 显式 Goal 允许预期非零退出；普通核验只能由成功检查或其后续 verify 通过。
+                if check || s.goal.as_ref().is_some_and(goal_active) {
+                    let jobs = &mut rt.store.get_mut::<VerificationWindow>(agent).unwrap().jobs;
+                    if jobs.len() >= 256 {
+                        jobs.pop_first();
+                    }
+                    jobs.insert(id.into(), check);
+                }
+                check && args.get("background") != Some(&Value::Bool(true))
+                    && page["auto_backgrounded"] != true
+                    && page["job"]["status"] == "completed"
+                    && page["job"]["exit_code"] == 0
+                    && page["job"]["error"].is_null() && page["job"]["persistence_error"].is_null()
+            } else {
+                false
+            };
+            if passed && let Some(s) = rt.store.get_mut::<StrategyState>(agent) && !s.dirty_files.is_empty() {
                 s.mutated_source_in_turn = false;
                 s.dirty_files.clear();
-                if was_dirty {
-                    crate::quality::record_verification_result(rt, agent, true, false);
-                }
+                crate::quality::record_verification_result(rt, agent, true, false);
             }
         }
     }

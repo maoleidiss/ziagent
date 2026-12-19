@@ -8,6 +8,26 @@ use crate::live::LiveSession;
 use crate::test_utils::{finish_live, open_live, text_turn, tool_turn};
 
 #[test]
+fn ptc_settles_mixed_reads_without_dropping_later_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ok.txt"), "ok").unwrap();
+    let code = r#"const r = await mapSettled(Array.from({length:16}, (_,i)=>i), i => {
+        if (i === 1) throw Error('sync failure');
+        return tools.readRaw(i === 2 ? 'absent.txt' : 'ok.txt');
+    }, 3);
+    return [r.length, r.filter(x=>x.status==='fulfilled').length, r[1].reason,
+        r[2].status, r[2].reason.includes('absent.txt'), r[15].value].join('|');"#;
+    let model = MockCompletionModel::from_stream_turns([
+        tool_turn("mixed", "ptc", json!({"code":code})), text_turn("done")]);
+    let mut s = open_live(dir.path(), model.clone());
+    s.submit("mixed reads").unwrap();
+    finish_live(&mut s);
+    let hist = serde_json::to_string(&model.requests().last().unwrap().chat_history).unwrap();
+    assert!(hist.contains("16|14|sync failure|rejected|true|ok"), "{hist}");
+    s.shutdown().unwrap();
+}
+
+#[test]
 fn context_prefix_frozen_permanent_tools_and_desktop_ui_gate() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".git")).unwrap();

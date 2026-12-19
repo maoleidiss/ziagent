@@ -662,10 +662,12 @@ pub(super) fn parse_frame_len(header: [u8; 8]) -> io::Result<usize> {
 
 pub(crate) async fn read_tokio_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     let mut header = [0u8; 8];
-    match reader.read_exact(&mut header).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+    let n = reader.read(&mut header).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n < header.len() {
+        reader.read_exact(&mut header[n..]).await?;
     }
     let mut body = vec![0u8; parse_frame_len(header)?];
     reader.read_exact(&mut body).await?;

@@ -498,6 +498,133 @@ fn bridge_rolls_history_anchor_back_to_breakpoint_capable_message() {
 }
 
 #[test]
+fn cache_key_compat_requires_explicit_parameter_rejection() {
+    let rejected = |status: u16, msg: &str| {
+        let mut err = ErrorReport::new(ErrorKind::ProviderResponse, msg.to_owned());
+        err.http_status = Some(status);
+        is_cache_key_rejection(&err)
+    };
+    assert!(rejected(422, "extra_forbidden: body.prompt_cache_key"));
+    assert!(rejected(422, r#"{"detail":[{"loc":["body","prompt_cache_key"],"type":"extra_forbidden"}]}"#));
+    assert!(rejected(400, r#"{"error":{"code":"unknown_parameter","param":"prompt_cache_key"}}"#));
+    assert!(!rejected(422, r#"{"detail":[{"loc":["body","prompt_cache_key"],"type":"string_too_long"},{"loc":["body","other"],"type":"extra_forbidden"}]}"#));
+    assert!(!rejected(400, r#"{"error":{"message":"unknown parameter: stream_options"},"input":{"prompt_cache_key":"a"}}"#));
+    assert!(!rejected(400, "unsupported parameter: prompt_cache_key_suffix"));
+    assert!(!rejected(400, "context length exceeded; unknown parameter: prompt_cache_key"));
+    assert!(!rejected(400, "prompt_cache_key must be shorter than 64 characters"));
+    assert!(!rejected(400, "unsupported parameter: prompt_cache_retention"));
+    assert!(!rejected(429, "unsupported parameter: prompt_cache_key"));
+}
+
+#[tokio::test]
+async fn disabled_cache_omits_openai_cache_fields() {
+    for (protocol, kind) in [
+        (Protocol::OpenaiChat, AdapterKind::OpenAI),
+        (Protocol::OpenaiResponses, AdapterKind::OpenAIResp),
+    ] {
+        let mut cfg = ModelConfig::empty_unconfigured(None);
+        cfg.base_url = "http://127.0.0.1".into();
+        cfg.model = "gpt-6.3-astra".into();
+        cfg.protocol = protocol;
+        cfg.env_api_key = Some("k".into());
+        cfg.cache.supported = false;
+        cfg.cache.prompt_cache_options = true;
+        let handler = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+        let mut req = CompletionRequest::new("hi");
+        req.options = req.options.cache_key("sess-kv");
+        let opts = handler.options_with_agent(&req, None).unwrap();
+        let chat = ChatRequest::new(vec![ChatMessage::user("hi")]);
+        let payload = wire_payload(kind, "gpt-6.3-astra", chat, Some(&opts));
+        assert!(payload.get("prompt_cache_key").is_none());
+        assert!(payload.get("prompt_cache_options").is_none());
+    }
+}
+
+async fn read_post(sock: &mut tokio::net::TcpStream) -> (String, Value) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut reader = BufReader::new(sock);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+    }
+    let headers = headers.to_ascii_lowercase();
+    let size = headers.lines().find_map(|l| l.strip_prefix("content-length: ")).unwrap();
+    let mut body = vec![0; size.parse().unwrap()];
+    reader.read_exact(&mut body).await.unwrap();
+    (headers, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn rejected_eager_tools_are_removed_on_immediate_retry_and_next_turn() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = ModelConfig::empty_unconfigured(None);
+    cfg.base_url = format!("http://{}", listener.local_addr().unwrap());
+    cfg.model = "claude-sonnet-4".into();
+    cfg.protocol = Protocol::Anthropic;
+    cfg.env_api_key = Some("k".into());
+    let handler = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    let server = tokio::spawn(async move {
+        for i in 0..3 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, payload) = read_post(&mut sock).await;
+            let tool = &payload["tools"][0];
+            assert_eq!(tool["name"], "write");
+            assert_eq!(tool.get("eager_input_streaming").is_some(), i == 0);
+            sock.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUnknown field: eager_input_streaming").await.unwrap();
+            sock.shutdown().await.unwrap();
+        }
+    });
+    let mut req = CompletionRequest::new("hi");
+    req.chat_history = vec![Arc::new(Message::user("hi"))];
+    req.tools = vec![Arc::new(ToolDefinition::new(ToolName::new("write").unwrap(), "write a file", json!({"type":"object","properties":{}})))];
+    let (tx, _rx) = async_channel::unbounded();
+    for _ in 0..2 {
+        let err = handler.stream(&req, &tx, &json!({})).await.unwrap_err();
+        assert_eq!(err.http_status, Some(400));
+    }
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn unsupported_prompt_cache_key_retries_once_without_losing_effort_or_session() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = ModelConfig::empty_unconfigured(None);
+    cfg.base_url = format!("http://{}", listener.local_addr().unwrap());
+    cfg.model = "gpt-6.3-astra".into();
+    cfg.protocol = Protocol::OpenaiChat;
+    cfg.env_api_key = Some("k".into());
+    cfg.reasoning.mode = Some("openai".into());
+    cfg.reasoning.levels = vec![Effort::High];
+    let handler = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    let server = tokio::spawn(async move {
+        for i in 0..3 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (headers, payload) = read_post(&mut sock).await;
+            assert!(headers.contains("x-session-id: sess-kv"));
+            assert_eq!(payload["reasoning_effort"], "high");
+            assert!(payload.get("prompt_cache_options").is_none());
+            let response = if i == 0 {
+                assert_eq!(payload["prompt_cache_key"], "sess-kv");
+                "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nUnknown parameter: prompt_cache_key"
+            } else {
+                assert!(payload.get("prompt_cache_key").is_none());
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            };
+            sock.write_all(response.as_bytes()).await.unwrap();
+            sock.shutdown().await.unwrap();
+        }
+    });
+    let mut req = CompletionRequest::new("hi");
+    req.chat_history = vec![Arc::new(Message::user("hi"))];
+    req.options = req.options.cache_key("sess-kv").reasoning(Effort::High);
+    let (tx, _rx) = async_channel::unbounded();
+    for _ in 0..2 {
+        handler.stream(&req, &tx, &json!({})).await.unwrap();
+    }
+    server.await.unwrap();
+}
+
+#[test]
 fn cache_collapse_streak_counts_only_large_low_hit_calls() {
     assert_eq!(cache_collapse_streak(0, 100_000, 5_504), 1);
     assert_eq!(cache_collapse_streak(1, 126_346, 5_504), 2);

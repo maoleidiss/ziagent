@@ -9,7 +9,7 @@
 | ① 上行 `Command` | `crates/ziagent-harness/src/command_service.rs` | 49 个 | Desktop(`23`) / Mobile(`19`) |
 | ② `SessionDelta` | `crates/ziagent-server/src/daemon.rs` | 57 字段 | `ziagent_protocol/models.dart`（已同步 `46` / 登记忽略 `11`） |
 | ③ Desktop ZIMP | `crates/ziagent-server/src/ipc/protocol.rs` | Req `94` / Push `14` | `apps/desktop/lib/protocol/ipc_client.dart` |
-| ④ HTTP / iroh | `crates/ziagent-server/src/http{,_personal}.rs` | 86 路由 | `apps/mobile/lib/net/iroh_transport_client.dart`（调用 `49`） |
+| ④ HTTP / iroh | `crates/ziagent-server/src/http{,_personal}.rs` | 88 路由 | `apps/mobile/lib/net/iroh_transport_client.dart`（调用 `50`） |
 | ⑤ 双通道 Push | `ipc/mod.rs` / `iroh_remote.rs` | 9 类事件 | Desktop ZIMP / Mobile iroh |
 | ⑥ Mobile FFI/JNI | `crates/ziagent-mobile-net/src/{ffi,jni_android}.rs` | C-ABI `15` / JNI `9` | `zi_net_ffi.dart` + `ZiNetBridge.kt` |
 

@@ -106,10 +106,12 @@ pub(super) fn handle_spawn(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "shard".into());
         let mut spawned = Vec::with_capacity(batch.len());
+        let mut failed = Vec::new();
+        let mut base = args.clone();
+        base.batch_tasks = None;
         for (idx, contract) in batch.iter().enumerate() {
-            let mut one = args.clone();
+            let mut one = base.clone();
             one.task = Some(contract.clone());
-            one.batch_tasks = None;
             one.handle = Some(
                 contract
                     .handle
@@ -130,21 +132,30 @@ pub(super) fn handle_spawn(
             if let Some(cd) = contract.can_delegate {
                 one.can_delegate = cd;
             }
-            if let Some(v) = spawn_single(rt, call, &one, Some(idx + 1))? {
-                spawned.push(v);
+            match spawn_single(rt, call, &one, Some(idx + 1)) {
+                Ok(v) => spawned.push(v),
+                Err(error) => failed.push(json!({"shard":idx + 1, "handle":one.handle, "error":error})),
             }
         }
-        return Ok(Some(json!({ "spawned": spawned, "count": spawned.len() })));
+        // A sibling failure cannot undo a running worker. Never hide its wait target.
+        if spawned.is_empty() {
+            return Err(format!("no shards started: {}", Value::Array(failed)));
+        }
+        let mut result = json!({ "spawned": spawned, "count": spawned.len() });
+        if !failed.is_empty() {
+            result["failed"] = Value::Array(failed);
+        }
+        return Ok(Some(result));
     }
-    spawn_single(rt, call, args, None)
+    spawn_single(rt, call, args, None).map(Some)
 }
 
-pub(super) fn spawn_single(
+fn spawn_single(
     rt: &mut Runtime,
     call: &StatefulCall,
     args: &AgentArgs,
     shard_index: Option<usize>,
-) -> Result<Option<Value>, String> {
+) -> Result<Value, String> {
     let caller = call.agent;
 
     let request = match shard_index {
@@ -157,7 +168,7 @@ pub(super) fn spawn_single(
             .is_some_and(|t| t.request == request)
     });
     if let Some(existing) = existing {
-        return Ok(Some(view(rt, existing)));
+        return Ok(view(rt, existing));
     }
     let caller_depth = delegation_depth(rt, caller);
     if caller_depth >= MAX_DELEGATION_DEPTH {
@@ -356,6 +367,29 @@ pub(super) fn spawn_single(
     let override_max_output = args
         .max_output_tokens
         .or_else(|| seed.as_ref().and_then(|s| s.max_output_tokens));
+    // Resolve fallible Bot capabilities before publishing a live child or handle.
+    let mut bot_skill_excerpts: Vec<(String, String)> = Vec::new();
+    if let Some(folder) = &bot_folder
+        && let Some(bot_name) = args.bot_name.as_deref()
+        && rt
+            .store
+            .get_resource::<crate::capabilities::Capabilities>()
+            .is_some()
+    {
+        let (_local_caps, local_skills) = rt
+            .store
+            .resource_mut::<crate::capabilities::Capabilities>()
+            .register_bot_dir(bot_name, folder)?;
+        bot_skill_excerpts.extend(local_skills);
+        if let Some(seed_ref) = &seed {
+            let caps_res = rt.store.resource::<crate::capabilities::Capabilities>();
+            for skill in &seed_ref.skills {
+                if let Some(excerpt) = caps_res.read_skill_excerpt(skill) {
+                    bot_skill_excerpts.push(excerpt);
+                }
+            }
+        }
+    }
     let entity = rt
         .spawn_agent(
             Origin::ChildOf(caller),
@@ -487,28 +521,6 @@ pub(super) fn spawn_single(
     if let Some(shared) = rt.store.get_resource::<crate::extensions::SharedSeen>() {
         shared.0.fork_scope(&parent_id, &child_id);
     }
-    let mut bot_skill_excerpts: Vec<(String, String)> = Vec::new();
-    if let Some(folder) = &bot_folder
-        && let Some(bot_name) = args.bot_name.as_deref()
-        && rt
-            .store
-            .get_resource::<crate::capabilities::Capabilities>()
-            .is_some()
-    {
-        let (_local_caps, local_skills) = rt
-            .store
-            .resource_mut::<crate::capabilities::Capabilities>()
-            .register_bot_dir(bot_name, folder)?;
-        bot_skill_excerpts.extend(local_skills);
-        if let Some(seed_ref) = &seed {
-            let caps_res = rt.store.resource::<crate::capabilities::Capabilities>();
-            for skill in &seed_ref.skills {
-                if let Some(excerpt) = caps_res.read_skill_excerpt(skill) {
-                    bot_skill_excerpts.push(excerpt);
-                }
-            }
-        }
-    }
     if life == "fork" {
         if let Some(emitted) = rt.store.get::<EmittedOverlays>(caller).cloned() {
             rt.store.insert(entity, emitted);
@@ -607,7 +619,7 @@ pub(super) fn spawn_single(
         "agent.spawned",
         json!({"parent":parent_id,"child":child_id,"request_id":call.effect_id.as_u64()}),
     );
-    Ok(Some(view(rt, entity)))
+    Ok(view(rt, entity))
 }
 
 pub(super) fn handle_status(

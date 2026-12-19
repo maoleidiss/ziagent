@@ -281,9 +281,8 @@ pub(super) fn advance(rt: &mut Runtime) {
                         format!(" 待核验改动文件：[{}]。", list.join(", "))
                     };
                     s.pre_stop_verify_turns_used = 1;
+                    // 仅记录提醒已发送；核验前保留改动和文件快照。
                     s.last_verified_turn = Some(turn);
-                    s.mutated_source_in_turn = false;
-                    s.dirty_files.clear();
                     changed = true;
                     let rules_note = if verifier_rules.is_empty() {
                         String::new()
@@ -361,8 +360,12 @@ pub(super) fn advance(rt: &mut Runtime) {
             freshness(e);
         }
         if let Some(service) = rt.store.get_resource::<TerminalService>() {
+            let window = rt.store.get::<VerificationWindow>(agent);
             for j in service.0.views().into_iter().filter(|j| {
                 j.exit_code.is_some()
+                    && matches!(j.status.as_str(), "completed" | "failed")
+                    && j.error.is_none() && j.persistence_error.is_none()
+                    && window.is_none_or(|w| w.jobs.contains_key(&j.id))
                     && j.execution.as_ref().and_then(|e| e.run_id.as_deref())
                         == goal.run.as_ref().map(|r| r.id.as_str())
             }) {

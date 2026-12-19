@@ -30,6 +30,8 @@ pub const MAX_RPC_REQ_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RPC_RESP_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_PUSH_CTRL_BYTES: usize = 16 * 1024;
 pub const MAX_PUSH_FRAME_BYTES: usize = 2 * 1024 * 1024;
+/// 单次 QUIC 帧写入的背压上限；对端停止读时及时释放推送/服务端任务，交给上层重连。
+const FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct RpcRequestHeader {
@@ -217,6 +219,16 @@ pub async fn read_len_prefixed(recv: &mut RecvStream, max_len: usize) -> Option<
     Some(buf)
 }
 
+async fn write_all_with_timeout(send: &mut SendStream, bytes: &[u8]) -> std::io::Result<()> {
+    match tokio::time::timeout(FRAME_WRITE_TIMEOUT, send.write_all(bytes)).await {
+        Ok(result) => result.map_err(|e| std::io::Error::other(e.to_string())),
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "QUIC 帧写入背压超时",
+        )),
+    }
+}
+
 pub async fn write_len_prefixed_json<T: Serialize + ?Sized>(
     send: &mut SendStream,
     val: &T,
@@ -237,8 +249,7 @@ pub async fn write_len_prefixed_json<T: Serialize + ?Sized>(
     let mut framed = Vec::with_capacity(4 + bytes.len());
     framed.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     framed.extend_from_slice(&bytes);
-    send.write_all(&framed).await?;
-    Ok(())
+    write_all_with_timeout(send, &framed).await
 }
 
 pub async fn write_stream_header_json<T: Serialize + ?Sized>(
@@ -246,13 +257,24 @@ pub async fn write_stream_header_json<T: Serialize + ?Sized>(
     stream_kind: u8,
     val: &T,
 ) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(val).unwrap_or_default();
+    let bytes = serde_json::to_vec(val)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let max_len = match stream_kind {
+        STREAM_RPC => MAX_RPC_HEADER_BYTES,
+        STREAM_PUSH => MAX_PUSH_CTRL_BYTES,
+        _ => MAX_PUSH_CTRL_BYTES,
+    };
+    if bytes.len() > max_len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("流头超过上限：{} > {}", bytes.len(), max_len),
+        ));
+    }
     let mut framed = Vec::with_capacity(5 + bytes.len());
     framed.push(stream_kind);
     framed.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     framed.extend_from_slice(&bytes);
-    send.write_all(&framed).await?;
-    Ok(())
+    write_all_with_timeout(send, &framed).await
 }
 
 pub async fn write_rpc_response(
@@ -265,16 +287,28 @@ pub async fn write_rpc_response(
         content_type: content_type.to_owned(),
     })
     .unwrap_or_default();
+    if meta.len() > MAX_RPC_META_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "RPC 响应元数据超限",
+        ));
+    }
+    if body.len() > MAX_RPC_RESP_BODY_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "RPC 响应体超限",
+        ));
+    }
     let mut header_buf = Vec::with_capacity(6 + meta.len());
     header_buf.extend_from_slice(&status.to_be_bytes());
     header_buf.extend_from_slice(&(meta.len() as u32).to_be_bytes());
     header_buf.extend_from_slice(&meta);
-    send.write_all(&header_buf).await?;
+    write_all_with_timeout(send, &header_buf).await?;
     if !body.is_empty() {
-        send.write_all(body).await?;
+        write_all_with_timeout(send, body).await?;
     }
-    let _ = send.finish();
-    Ok(())
+    send.finish()
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 pub async fn exchange_rpc_on_conn(

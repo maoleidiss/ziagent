@@ -280,7 +280,7 @@ fn try_coalesce_delta_json(prev_raw: &str, next_raw: &str) -> Option<String> {
     // 连续性，直接不合并——旧逻辑在字段缺失时跳过跳号检查放行合并的回退路径
     // 就此关闭。`seq_min <= prev_seq` 的重叠区间同样无法满足 `== prev_seq + 1`，
     // 一并拒绝（`checked_add` 防 `u64::MAX` 回绕误判）。
-    let (Some(prev_seq), Some(_prev_seq_min), Some(_next_seq), Some(next_seq_min)) = (
+    let (Some(prev_seq), Some(prev_seq_min), Some(next_seq), Some(next_seq_min)) = (
         pd.get("seq").and_then(Value::as_u64),
         pd.get("seq_min").and_then(Value::as_u64),
         nd.get("seq").and_then(Value::as_u64),
@@ -288,7 +288,10 @@ fn try_coalesce_delta_json(prev_raw: &str, next_raw: &str) -> Option<String> {
     ) else {
         return None;
     };
-    if prev_seq.checked_add(1) != Some(next_seq_min) {
+    if prev_seq_min > prev_seq || next_seq_min > next_seq
+        || prev_seq.checked_add(1) != Some(next_seq_min)
+        || nd.get("base_seq").is_some_and(|b| b.as_u64() != Some(prev_seq))
+    {
         return None;
     }
     // 跨代不合并：两侧都带订阅代次且不等时基线不可信（旧槽位帧与新槽位帧序号体系不同源），
@@ -335,7 +338,7 @@ fn try_coalesce_delta_json(prev_raw: &str, next_raw: &str) -> Option<String> {
                     pd.insert(k.clone(), v.clone());
                 }
             }
-            "seq_min" => {}
+            "seq_min" | "base_seq" => {}
             _ => {
                 pd.insert(k.clone(), v.clone());
             }
@@ -443,7 +446,7 @@ pub struct MobileNetClient {
     push_ctrl: Mutex<Option<mpsc::Sender<Value>>>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
     wake_reconnect: Notify,
-    push_gen: AtomicU64,
+    push_gen: Arc<AtomicU64>,
     last_net_change_ms: AtomicU64,
     stop_flag: AtomicBool,
     loopback_only: bool,
@@ -539,7 +542,7 @@ impl MobileNetClient {
             push_ctrl: Mutex::new(None),
             supervisor: Mutex::new(None),
             wake_reconnect: Notify::new(),
-            push_gen: AtomicU64::new(0),
+            push_gen: Arc::new(AtomicU64::new(0)),
             last_net_change_ms: AtomicU64::new(0),
             stop_flag: AtomicBool::new(false),
             loopback_only,
@@ -1107,8 +1110,10 @@ impl MobileNetClient {
     ) -> Result<(), String> {
         let _cfg_gate = self.configure_gate.lock().await;
         let mut host_map = HashMap::new();
-        for h in multi.hosts {
+        for mut h in multi.hosts {
             let key = h.peer_endpoint_id.trim().to_owned();
+            h.peer_endpoint_id.clone_from(&key);
+            h.session_id = h.session_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
             if !key.is_empty() {
                 host_map.insert(key, h);
             }
@@ -1159,6 +1164,11 @@ impl MobileNetClient {
                     .is_some_and(|c| c.same_identity_mode(&config))
         };
         if same_running {
+            if let Some(current) = host_map.get_mut(&active_key)
+                && current.session_id.is_none()
+            {
+                current.session_id = self.config.lock().await.as_ref().and_then(|c| c.session_id.clone());
+            }
             *self.hosts.lock().await = host_map;
             *self.primary_host_id.lock().await = Some(primary_key);
             let mut sub_to = None;
@@ -1179,7 +1189,7 @@ impl MobileNetClient {
                 }
             }
             if let Some(sid) = sub_to {
-                self.subscribe_session(Some(sid)).await;
+                self.subscribe_session_locked(Some(sid), None).await;
             }
             return Ok(());
         }
@@ -1247,29 +1257,12 @@ impl MobileNetClient {
             if let Some(ref st) = *self.ep_state.lock().await {
                 Self::record_cfg_in_lookup(&st.mem_lookup, &config);
             }
-            let cached = self
-                .conns
-                .lock()
-                .await
-                .get(&active_key)
-                .filter(|c| c.close_reason().is_none())
-                .cloned();
-            *self.conn.lock().await = cached;
         }
 
         let peer_id = config.peer_endpoint_id.clone();
         let dev_id = config.device_id.clone();
         let host = config.host_name.clone();
-        {
-            let mut sids = self.subscribed_sessions.lock().await;
-            sids.clear();
-            if let Some(sid) = config.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                sids.push(sid.to_owned());
-            }
-            self.subscribed_groups.lock().await.clear();
-        }
-        *self.config.lock().await = Some(config);
-        self.push_gen.fetch_add(1, Ordering::AcqRel);
+        self.replace_push_target(config).await;
         self.set_telemetry(|t| {
             t.state = "connecting".into();
             t.path_type = "offline".into();
@@ -1299,6 +1292,7 @@ impl MobileNetClient {
         host_id: &str,
         session_id: Option<String>,
     ) -> Result<(), String> {
+        let _cfg_gate = self.configure_gate.lock().await;
         let key = host_id.trim();
         let mut next_cfg = self
             .hosts
@@ -1308,26 +1302,12 @@ impl MobileNetClient {
             .cloned()
             .ok_or_else(|| format!("未配对该 PC 节点：{key}"))?;
         if let Some(sid) = session_id {
-            next_cfg.session_id = Some(sid).filter(|s| !s.trim().is_empty());
-        }
-        let cached = self
-            .conns
-            .lock()
-            .await
-            .get(key)
-            .filter(|c| c.close_reason().is_none())
-            .cloned();
-        *self.conn.lock().await = cached.clone();
-        {
-            let mut sids = self.subscribed_sessions.lock().await;
-            sids.clear();
-            if let Some(sid) = next_cfg.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                sids.push(sid.to_owned());
+            next_cfg.session_id = Some(sid.trim().to_owned()).filter(|s| !s.is_empty());
+            if let Some(saved) = self.hosts.lock().await.get_mut(key) {
+                saved.session_id.clone_from(&next_cfg.session_id);
             }
-            self.subscribed_groups.lock().await.clear();
         }
-        *self.config.lock().await = Some(next_cfg.clone());
-        self.push_gen.fetch_add(1, Ordering::AcqRel);
+        let cached = self.replace_push_target(next_cfg.clone()).await;
         if let Some(ref conn) = cached {
             let (path_type, rtt_ms) = inspect_conn_path(conn);
             self.set_telemetry(|t| {
@@ -1445,7 +1425,7 @@ impl MobileNetClient {
             if is_active {
                 {
                     let mut cur_guard = self.config.lock().await;
-                    if let Some(cur) = cur_guard.as_mut() {
+                    if let Some(cur) = cur_guard.as_mut().filter(|c| c.peer_endpoint_id == ep_id) {
                         cur.direct_addrs = merge_direct_addrs(&cur.direct_addrs, &fresh_addrs);
                     }
                 }
@@ -1466,6 +1446,7 @@ impl MobileNetClient {
     /// 失败按地址记录退避（1 分钟起、指数退避至 30 分钟上限），广播只更新地址不主动断连，
     /// 杜绝「广播→断开→重连中继→再广播」每 5 秒一次的掐断死循环（此前联网超时的主因）。
     async fn try_lan_upgrade(&self, cfg: &LinkConfig, addr: SocketAddr) {
+        let generation = self.push_gen.load(Ordering::Acquire);
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -1503,6 +1484,10 @@ impl MobileNetClient {
         .await;
         match probe {
             Ok(Ok(new_conn)) => {
+                let _gate = self.configure_gate.lock().await;
+                if generation != self.push_gen.load(Ordering::Acquire)
+                    || !self.config.lock().await.as_ref().is_some_and(|c| c.same_identity_mode(cfg))
+                { return; }
                 let already_lan = self
                     .telemetry
                     .read()
@@ -1589,6 +1574,11 @@ impl MobileNetClient {
         session_id: Option<String>,
         known_rev: Option<u64>,
     ) {
+        let _gate = self.configure_gate.lock().await;
+        self.subscribe_session_locked(session_id, known_rev).await;
+    }
+
+    async fn subscribe_session_locked(&self, session_id: Option<String>, known_rev: Option<u64>) {
         let clean = session_id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let host_id = {
             let mut cfg_guard = self.config.lock().await;
@@ -1623,22 +1613,33 @@ impl MobileNetClient {
                 None => sids.clear(),
             }
         }
-        let sender = self.push_ctrl.lock().await.clone();
-        if let Some(tx) = sender {
-            let op = match clean {
-                Some(sid) => PushControlOp::SubscribeSession {
-                    session_id: sid,
-                    known_rev: effective_rev,
-                },
-                None => PushControlOp::UnsubscribeSession { session_id: None },
-            };
-            if let Ok(frame) = serde_json::to_value(op) {
-                let _ = tx.send(frame).await;
+        // `hosts` 是切换主机时的持久配置副本；同步主会话，避免切走再切回后恢复旧订阅。
+        if let Some(hid) = host_id.as_deref() {
+            if let Some(host_cfg) = self.hosts.lock().await.get_mut(hid) {
+                host_cfg.session_id = clean.clone();
             }
+        }
+        self.send_subscription(match clean {
+            Some(sid) => PushControlOp::SubscribeSession { session_id: sid, known_rev: effective_rev },
+            None => PushControlOp::UnsubscribeSession { session_id: None },
+        }).await;
+    }
+
+    // 持 configure_gate 时不等待写端背压。订阅已落本地，队满则换流重放完整状态。
+    async fn send_subscription(&self, op: PushControlOp) {
+        let mut writer = self.push_ctrl.lock().await;
+        if let Some(tx) = writer.as_ref()
+            && let Ok(frame) = serde_json::to_value(op)
+            && tx.try_send(frame).is_err()
+        {
+            self.push_gen.fetch_add(1, Ordering::AcqRel);
+            *writer = None;
+            self.wake_reconnect.notify_one();
         }
     }
 
     pub async fn unsubscribe_session_id(&self, session_id: &str) {
+        let _gate = self.configure_gate.lock().await;
         let clean = session_id.trim();
         if clean.is_empty() {
             return;
@@ -1654,24 +1655,27 @@ impl MobileNetClient {
             if let Some(cfg) = cfg_guard.as_mut()
                 && cfg.session_id.as_deref() == Some(clean)
             {
-                cfg.session_id = next_primary;
+                cfg.session_id = next_primary.clone();
             }
             hid
         };
-        if let Some(hid) = host_id {
-            self.settled_revs.lock().await.remove(&(hid, clean.to_owned()));
+        if let Some(ref hid) = host_id {
+            self.settled_revs.lock().await.remove(&(hid.clone(), clean.to_owned()));
         }
-        let sender = self.push_ctrl.lock().await.clone();
-        if let Some(tx) = sender
-            && let Ok(frame) = serde_json::to_value(PushControlOp::UnsubscribeSession {
-                session_id: Some(clean.to_owned()),
-            })
+        // 与当前配置同步持久主会话，切换主机后再次切回仍保持订阅状态。
+        if let Some(hid) = host_id.as_deref()
+            && let Some(host_cfg) = self.hosts.lock().await.get_mut(hid)
+            && host_cfg.session_id.as_deref() == Some(clean)
         {
-            let _ = tx.send(frame).await;
+            host_cfg.session_id = next_primary.clone();
         }
+        self.send_subscription(PushControlOp::UnsubscribeSession {
+            session_id: Some(clean.to_owned()),
+        }).await;
     }
 
     pub async fn subscribe_group(&self, group_id: String) {
+        let _gate = self.configure_gate.lock().await;
         let clean = group_id.trim().to_owned();
         if clean.is_empty() {
             return;
@@ -1685,31 +1689,29 @@ impl MobileNetClient {
                 gids.drain(0..excess);
             }
         }
-        let sender = self.push_ctrl.lock().await.clone();
-        if let Some(tx) = sender {
-            let _ = tx
-                .send(json!({ "op": "subscribe_group", "group_id": clean }))
-                .await;
-        }
+        self.send_subscription(PushControlOp::SubscribeGroup { group_id: clean }).await;
     }
 
     pub async fn unsubscribe_group(&self, group_id: &str) {
+        let _gate = self.configure_gate.lock().await;
         let clean = group_id.trim();
         if clean.is_empty() {
             return;
         }
         self.subscribed_groups.lock().await.retain(|g| g != clean);
-        let sender = self.push_ctrl.lock().await.clone();
-        if let Some(tx) = sender {
-            let _ = tx
-                .send(json!({ "op": "unsubscribe_group", "group_id": clean }))
-                .await;
-        }
+        self.send_subscription(PushControlOp::UnsubscribeGroup { group_id: clean.to_owned() }).await;
     }
 
     pub async fn apply_push_control(&self, val: Value) {
         let op = val.get("op").and_then(Value::as_str).unwrap_or("");
         match op {
+            "ping" => {
+                if let Some(ts) = val.get("ts").and_then(Value::as_u64)
+                    && let Some(tx) = self.push_ctrl.lock().await.as_ref()
+                {
+                    let _ = tx.try_send(json!({"op":"ping", "ts":ts}));
+                }
+            }
             "subscribe_session" => {
                 if let Some(sid) = val.get("session_id").and_then(Value::as_str) {
                     let known_rev = val.get("known_rev").and_then(Value::as_u64);
@@ -1738,11 +1740,13 @@ impl MobileNetClient {
     }
 
     pub async fn disconnect(&self) {
+        let _gate = self.configure_gate.lock().await;
         self.disconnect_inner(true).await;
     }
 
     async fn disconnect_inner(&self, clear_config: bool) {
         self.stop_flag.store(true, Ordering::Release);
+        self.push_gen.fetch_add(1, Ordering::AcqRel);
         self.wake_reconnect.notify_waiters();
         if let Some(h) = self.supervisor.lock().await.take() {
             h.abort();
@@ -1802,15 +1806,9 @@ impl MobileNetClient {
                 }
             }
         }
-        let is_active = self
-            .config
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|c| c.peer_endpoint_id == cfg.peer_endpoint_id);
         let mut merged_active: Option<Vec<String>> = None;
-        if is_active
-            && let Some(cur) = self.config.lock().await.as_mut()
+        if let Some(cur) = self.config.lock().await.as_mut()
+            && cur.peer_endpoint_id == cfg.peer_endpoint_id
         {
             let merged = merge_direct_addrs(&cur.direct_addrs, &fresh);
             if merged != cur.direct_addrs {
@@ -1831,7 +1829,7 @@ impl MobileNetClient {
         {
             st.add_endpoint_info(addr);
         }
-        if is_active {
+        if self.config.lock().await.as_ref().is_some_and(|c| c.peer_endpoint_id == cfg.peer_endpoint_id) {
             let addrs = merged_active.or(merged_host).unwrap_or(fresh);
             let frame = json!({
                 "type": "host_hint",
@@ -2039,7 +2037,28 @@ impl MobileNetClient {
         Ok(conn)
     }
 
+    // 调用者持 configure_gate：切主机与重放、实时订阅、旧流入队互斥。
+    async fn replace_push_target(&self, cfg: LinkConfig) -> Option<Connection> {
+        let cached = self.conns.lock().await.get(&cfg.peer_endpoint_id)
+            .filter(|c| c.close_reason().is_none()).cloned();
+        let mut active = self.config.lock().await;
+        self.push_gen.fetch_add(1, Ordering::AcqRel);
+        *self.push_ctrl.lock().await = None;
+        *self.conn.lock().await = cached.clone();
+        *self.subscribed_sessions.lock().await = cfg.session_id.iter().cloned().collect();
+        self.subscribed_groups.lock().await.clear();
+        if active.as_ref().is_some_and(|old| !old.same_identity_mode(&cfg)) {
+            // 无主机标识的旧帧不得交给新主机；被清掉的快照也不能作为下次续传基线。
+            self.events.clear_all();
+            self.settled_revs.lock().await.clear();
+            self.host_catalog_epochs.lock().await.clear();
+        }
+        *active = Some(cfg);
+        cached
+    }
+
     async fn ensure_connected(&self) -> Result<Connection, String> {
+        let generation = self.push_gen.load(Ordering::Acquire);
         if let Some(existing) = self.conn.lock().await.clone()
             && existing.close_reason().is_none()
         {
@@ -2055,7 +2074,14 @@ impl MobileNetClient {
         let conn = self.ensure_connected_for(&cfg).await?;
         let connect_ms = started.elapsed().as_millis() as u64;
         let (path_type, rtt_ms) = inspect_conn_path(&conn);
-        *self.conn.lock().await = Some(conn.clone());
+        let _gate = self.configure_gate.lock().await;
+        {
+            let mut current = self.conn.lock().await;
+            if generation != self.push_gen.load(Ordering::Acquire) {
+                return Err("连接期间目标电脑已变更".into());
+            }
+            *current = Some(conn.clone());
+        }
         let (nat_sym, local_addrs) = match self.ep_state.lock().await.as_ref() {
             Some(st) => (
                 Some(st.nat_symmetric),
@@ -2135,11 +2161,8 @@ impl MobileNetClient {
                 .await
                 .get(&target_cfg.peer_endpoint_id)
                 .is_some_and(|c| c.close_reason().is_none());
-            let conn = match if is_active {
-                self.ensure_connected().await
-            } else {
-                self.ensure_connected_for(&target_cfg).await
-            } {
+            // Always bind the connection to this request's target, even if the UI switches hosts.
+            let conn = match self.ensure_connected_for(&target_cfg).await {
                 Ok(c) => c,
                 Err(err) => {
                     if attempt == 0 && !self.loopback_only && !self.stop_flag.load(Ordering::Acquire) {

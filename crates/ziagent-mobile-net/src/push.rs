@@ -33,15 +33,21 @@ impl SlotSettlement {
 impl MobileNetClient {
     pub(crate) async fn supervisor_loop(&self) {
         let mut backoff_ms = 250u64;
-        let mut fail_streak = 0u32;
         while !self.stop_flag.load(Ordering::Acquire) {
             if self.config.lock().await.is_none() { break; }
+            let generation = self.push_gen.load(Ordering::Acquire);
             match self.ensure_connected().await {
                 Ok(conn) => {
                     backoff_ms = 250;
-                    fail_streak = 0;
-                    self.run_push_session(conn).await;
-                    *self.conn.lock().await = None;
+                    let id = conn.stable_id();
+                    self.run_push_session(conn, generation).await;
+                    let _gate = self.configure_gate.lock().await;
+                    let mut current = self.conn.lock().await;
+                    if generation != self.push_gen.load(Ordering::Acquire) { continue; }
+                    if current.as_ref().is_some_and(|c| c.stable_id() == id) {
+                        *current = None;
+                    }
+                    drop(current);
                     *self.push_ctrl.lock().await = None;
                     if !self.stop_flag.load(Ordering::Acquire) {
                         self.set_telemetry(|t| {
@@ -51,7 +57,8 @@ impl MobileNetClient {
                     }
                 }
                 Err(err) => {
-                    fail_streak = fail_streak.saturating_add(1);
+                    let _gate = self.configure_gate.lock().await;
+                    if generation != self.push_gen.load(Ordering::Acquire) { continue; }
                     // 不再每两次失败就 network_change：那会重置 NAT 映射与选路，
                     // 反而让直连更难成立；真实网络切换由系统网卡事件驱动。
                     self.set_telemetry(|t| {
@@ -73,8 +80,43 @@ impl MobileNetClient {
         }
     }
 
-    async fn run_push_session(&self, conn: Connection) {
+    // 同一临界区内截取订阅、预排重放再发布写端。实时变更只能排在重放之后；锁不跨网络等待。
+    pub(super) async fn prepare_push(&self, my_gen: u64, tx: &mpsc::Sender<Value>) -> Option<PushAuthHeader> {
+        let _gate = self.configure_gate.lock().await;
+        if my_gen != self.push_gen.load(Ordering::Acquire) { return None; }
+        let cfg = self.config.lock().await.clone()?;
+        let sids = self.subscribed_sessions.lock().await.clone();
+        let revs = self.settled_revs.lock().await;
+        let rev = |sid: &String| revs.get(&(cfg.peer_endpoint_id.clone(), sid.clone())).copied();
+        // The server counts auth as slot zero and evicts from the front. Replay oldest
+        // first or the next live subscription evicts the most recent session instead.
+        let first = sids.first().or(cfg.session_id.as_ref());
+        let auth = PushAuthHeader {
+            token: cfg.device_token,
+            session_id: first.cloned(),
+            known_rev: first.and_then(rev),
+            known_catalog_epoch: self.host_catalog_epochs.lock().await.get(&cfg.peer_endpoint_id).copied(),
+        };
+        for sid in sids.iter().skip(1) {
+            let op = PushControlOp::SubscribeSession { session_id: sid.clone(), known_rev: rev(sid) };
+            tx.try_send(serde_json::to_value(op).ok()?).ok()?;
+        }
+        for gid in self.subscribed_groups.lock().await.iter() {
+            let op = PushControlOp::SubscribeGroup { group_id: gid.clone() };
+            tx.try_send(serde_json::to_value(op).ok()?).ok()?;
+        }
+        *self.push_ctrl.lock().await = Some(tx.clone());
+        Some(auth)
+    }
+
+    async fn run_push_session(&self, conn: Connection, my_gen: u64) {
         let Some(cfg) = self.config.lock().await.clone() else { return; };
+        if my_gen != self.push_gen.load(Ordering::Acquire)
+            || cfg.peer_endpoint_id.trim().parse::<iroh::EndpointId>().ok() != Some(conn.remote_id())
+        { return; }
+        let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi()).await else { return; };
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Value>(24);
+        let Some(auth) = self.prepare_push(my_gen, &ctrl_tx).await else { return; };
         // 新 Push 会话从零开始统计实测 RTT/抖动，避免上一条连接的样本污染诊断。
         *self.ping_rtt_ema.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.ping_jitter_ema.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -82,27 +124,12 @@ impl MobileNetClient {
             t.ping_rtt_ms = None;
             t.jitter_ms = None;
         });
-        let Ok((mut send, mut recv)) = conn.open_bi().await else { return; };
-        let known_rev = if let Some(ref sid) = cfg.session_id {
-            self.settled_revs.lock().await.get(&(cfg.peer_endpoint_id.clone(), sid.clone())).copied()
-        } else {
-            None
-        };
-        let known_catalog_epoch = self.host_catalog_epochs.lock().await.get(&cfg.peer_endpoint_id).copied();
-        let auth = PushAuthHeader {
-            token: cfg.device_token.clone(),
-            session_id: cfg.session_id.clone(),
-            known_rev,
-            known_catalog_epoch,
-        };
-        if write_stream_header_json(&mut send, STREAM_PUSH, &auth).await.is_err() {
-            return;
-        }
-
-        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Value>(24);
-        *self.push_ctrl.lock().await = Some(ctrl_tx.clone());
+        if write_stream_header_json(&mut send, STREAM_PUSH, &auth).await.is_err()
+            || my_gen != self.push_gen.load(Ordering::Acquire) { return; }
+        let generation = self.push_gen.clone();
         let writer_task = tokio::spawn(async move {
             while let Some(val) = ctrl_rx.recv().await {
+                if my_gen != generation.load(Ordering::Acquire) { break; }
                 if ziagent_iroh_wire::write_len_prefixed_json(&mut send, &val)
                     .await
                     .is_err()
@@ -128,23 +155,6 @@ impl MobileNetClient {
             }
         });
 
-        {
-            let sids = self.subscribed_sessions.lock().await.clone();
-            let revs = self.settled_revs.lock().await.clone();
-            for sid in sids {
-                if cfg.session_id.as_deref() != Some(sid.as_str()) {
-                    let rev = revs.get(&(cfg.peer_endpoint_id.clone(), sid.clone())).copied();
-                    if let Ok(v) = serde_json::to_value(PushControlOp::SubscribeSession { session_id: sid, known_rev: rev }) {
-                        let _ = ctrl_tx.send(v).await;
-                    }
-                }
-            }
-        }
-        for gid in self.subscribed_groups.lock().await.clone() {
-            if let Ok(v) = serde_json::to_value(PushControlOp::SubscribeGroup { group_id: gid }) {
-                let _ = ctrl_tx.send(v).await;
-            }
-        }
         // 上报自身 STUN 实测公网候选：电脑端据此在中继会话期间按端口窗口发起对称 NAT 打洞。
         {
             let guard = self.ep_state.lock().await;
@@ -154,13 +164,12 @@ impl MobileNetClient {
                         addrs: st.externals.iter().map(|a| a.to_string()).collect(),
                         symmetric: st.nat_symmetric,
                     }) {
-                        let _ = ctrl_tx.send(v).await;
+                        let _ = ctrl_tx.try_send(v);
                     }
                 }
             }
         }
 
-        let my_gen = self.push_gen.load(Ordering::Acquire);
         let mut path_tick = tokio::time::interval(Duration::from_secs(3));
         path_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_rx = tokio::time::Instant::now();
@@ -173,7 +182,9 @@ impl MobileNetClient {
         loop {
             tokio::select! {
                 _ = conn.closed() => break,
+                _ = ctrl_tx.closed() => break,
                 _ = self.wake_reconnect.notified() => {
+                    let _gate = self.configure_gate.lock().await;
                     if self.stop_flag.load(Ordering::Acquire) || my_gen != self.push_gen.load(Ordering::Acquire) {
                         reset_conn = false;
                         break;
@@ -186,6 +197,7 @@ impl MobileNetClient {
                     }
                 }
                 _ = path_tick.tick() => {
+                    let _gate = self.configure_gate.lock().await;
                     if self.stop_flag.load(Ordering::Acquire) || my_gen != self.push_gen.load(Ordering::Acquire) {
                         reset_conn = false;
                         break;
@@ -309,6 +321,8 @@ impl MobileNetClient {
                     }
                 } => {
                     lan_probe_task = None;
+                    let _gate = self.configure_gate.lock().await;
+                    if my_gen != self.push_gen.load(Ordering::Acquire) { break; }
                     let fail_peer = cfg.peer_endpoint_id.clone();
                     let stamp_failure =
                         |state: &std::sync::Mutex<HashMap<String, (u64, u32)>>| {
@@ -356,6 +370,8 @@ impl MobileNetClient {
                 }
                 frame = frame_rx.recv() => match frame {
                     Some(raw) => {
+                        let _gate = self.configure_gate.lock().await;
+                        if my_gen != self.push_gen.load(Ordering::Acquire) { break; }
                         last_rx = tokio::time::Instant::now();
                         if let Ok(text) = std::str::from_utf8(&raw) {
                             if let Some(pong_ts) = parse_pong_ts(text) {
@@ -384,7 +400,8 @@ impl MobileNetClient {
         }
         reader_task.abort();
         writer_task.abort();
-        if reset_conn {
+        let _gate = self.configure_gate.lock().await;
+        if reset_conn && my_gen == self.push_gen.load(Ordering::Acquire) {
             if conn.close_reason().is_none() { conn.close(0u32.into(), b"push-reset"); }
             let mut map = self.conns.lock().await;
             if map.get(&cfg.peer_endpoint_id).is_some_and(|c| c.stable_id() == conn.stable_id()) {

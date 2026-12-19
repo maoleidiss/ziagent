@@ -168,10 +168,11 @@ impl Seen {
     ) {
         let mut all = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let files = all.entry(scope.to_owned()).or_default();
-        if files.views.len() >= MAX_SEEN_VIEWS_PER_SCOPE {
+        let key = (path.to_path_buf(), first, limit);
+        if files.views.len() >= MAX_SEEN_VIEWS_PER_SCOPE && !files.views.contains_key(&key) {
             files.views.clear();
         }
-        files.views.insert((path.to_path_buf(), first, limit), hash);
+        files.views.insert(key, hash);
     }
 
     pub fn fork(&self) -> Self {
@@ -227,8 +228,12 @@ impl Seen {
         let mut all = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let seen = all.entry(scope.to_owned()).or_default();
         let changed = seen.record_hash(path, hash.clone());
+        if changed {
+            seen.drop_views(path);
+        } else if seen.texts.iter().any(|(p, h, _)| p == path && h == &hash) {
+            return;
+        }
         seen.drop_text(path);
-        seen.drop_views(path);
         let Files { texts, bytes, .. } = seen;
         if text.len() <= SEEN_TEXT_BYTES {
             while *bytes + text.len() > SEEN_TEXT_BYTES

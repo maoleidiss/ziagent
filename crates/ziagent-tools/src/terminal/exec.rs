@@ -467,7 +467,7 @@ pub(super) fn start_pipe(
                 ..Spawn::default()
             },
         )
-        .map_err(err)?;
+        .map_err(|e| err(format!("could not start {program:?}: {e}; check executable and working directory")))?;
     job.view().pid = Some(process.id());
     let timeout = Duration::from_secs(spec.timeout_secs.unwrap_or(300));
     let supervised = job.clone();

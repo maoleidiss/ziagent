@@ -224,36 +224,34 @@ async fn serve_connection(
     token: String,
     session_subs: SessionSubCounts,
 ) {
-    let (rd, mut wr) = stream.into_split();
+    let (rd, wr) = stream.into_split();
     let reader = BufReader::with_capacity(32 * 1024, rd);
-    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
-    let writer_task = tokio::spawn(async move {
-        let mut batch: Vec<Vec<u8>> = Vec::with_capacity(16);
-        while let Some(first) = out_rx.recv().await {
-            let mut total_bytes = first.len();
-            batch.clear();
-            batch.push(first);
-            // 自适应合帧：仅当队列已积压（高帧率）时短等 2ms 让后继帧一起写出，降低小帧写出次数；
-            // 低负载时不等，首字延迟不受影响（try_recv 只拉瞬时已队列帧，见下）。
-            if out_rx.len() >= 4 {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-            while batch.len() < 16 && total_bytes < 256 * 1024 {
-                match out_rx.try_recv() {
-                    Ok(next) => {
-                        total_bytes += next.len();
-                        batch.push(next);
-                    }
-                    Err(_) => break,
-                }
-            }
-            if write_frame_batch(&mut wr, &batch).await.is_err() {
-                break;
-            }
-        }
-    });
+    let (out_tx, out_rx) = mpsc::channel(256);
+    let mut writer_task = tokio::spawn(drain_frames(wr, out_rx, std::time::Duration::from_secs(30)));
     run_ipc_session(manager, gateway, token, reader, out_tx, session_subs).await;
-    writer_task.abort();
+    // Give a final reply (including a rejected Hello) a chance to flush, never detach a stuck writer.
+    if tokio::time::timeout(std::time::Duration::from_millis(250), &mut writer_task).await.is_err() {
+        writer_task.abort();
+    }
+}
+
+async fn drain_frames<W: tokio::io::AsyncWrite + Unpin>(
+    mut wr: W, mut rx: mpsc::Receiver<Vec<u8>>, deadline: std::time::Duration,
+) {
+    let mut batch = Vec::with_capacity(16);
+    while let Some(first) = rx.recv().await {
+        let mut bytes = first.len();
+        batch.push(first);
+        // Only batch ready frames: a backlogged stream needs draining, not an extra sleep.
+        while batch.len() < 16 && bytes < 256 * 1024 && let Ok(frame) = rx.try_recv() {
+            bytes += frame.len();
+            batch.push(frame);
+        }
+        if !matches!(tokio::time::timeout(deadline, write_frame_batch(&mut wr, &batch)).await, Ok(Ok(()))) {
+            break; // A partial frame must never be retried on the same stream.
+        }
+        batch.clear(); // Release large payloads before waiting for the next push.
+    }
 }
 
 async fn send_push(tx: &mpsc::Sender<Vec<u8>>, msg: &IpcPush) -> bool {
@@ -283,7 +281,9 @@ async fn run_ipc_session<R: AsyncRead + Unpin>(
     session_subs: SessionSubCounts,
 ) {
     // 第一帧必须是 Hello 并校验 token
-    let Ok(Some(first_bytes)) = read_tokio_frame(&mut reader).await else {
+    let Ok(Ok(Some(first_bytes))) = tokio::time::timeout(
+        std::time::Duration::from_secs(10), read_tokio_frame(&mut reader),
+    ).await else {
         return;
     };
     let Ok(IpcRequest::Hello {
@@ -519,7 +519,16 @@ async fn run_ipc_session<R: AsyncRead + Unpin>(
         pty_hub: crate::preview_host::PtySessionHub::default(),
         preview_srv: Arc::new(Mutex::new(crate::preview_host::StaticPreviewHost::default())),
     };
-    while let Ok(Some(bytes)) = read_tokio_frame(&mut reader).await {
+    loop {
+        // On write failure/timeout, still run all subscription and preview cleanup below.
+        let bytes = tokio::select! {
+            biased;
+            _ = out_tx.closed() => break,
+            frame = read_tokio_frame(&mut reader) => match frame {
+                Ok(Some(bytes)) => bytes,
+                _ => break,
+            },
+        };
         let req = match msgpack::from_slice::<IpcRequest>(&bytes) {
             Ok(req) => req,
             Err(err) => {
@@ -840,6 +849,9 @@ async fn stream_session_deltas(
         }
     }
 }
+
+#[cfg(test)]
+mod stream_tests;
 
 #[cfg(test)]
 mod hello_meta_and_pagination_tests {

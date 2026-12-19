@@ -11,7 +11,7 @@
   python -X utf8 scripts/maint-map.py impact <symbol> [--limit N]    # 跨架构分层追踪字段/符号引用
   python -X utf8 scripts/maint-map.py contract [--sync]              # 导出/检查全栈 6 链跨端协议表面快照
   python -X utf8 scripts/maint-map.py contract-diff [ref] [--out F]  # 生成后端改动→桌面/手机跨端适配工单
-  python -X utf8 scripts/maint-map.py graph [--focus M] [--format ascii|mermaid|json|sync]
+  python -X utf8 scripts/maint-map.py graph [--focus M] [--format ascii|mermaid|json|check|sync]
   python -X utf8 scripts/maint-map.py memory <sync|add|log|audit>    # 结构化记忆账本、滚动归档与时间轴
   python -X utf8 scripts/maint-map.py test [core|rust|dart]          # 精简核心测试套件（零面子工程/零假 E2E）
   python -X utf8 scripts/maint-map.py audit [--strict]               # 全量门禁：预算/文档/记忆/DAG/漂移/6链协议/链接/测试卫生
@@ -1112,6 +1112,19 @@ def cmd_scope(args: argparse.Namespace) -> int:
 
 
 def cmd_graph(args: argparse.Namespace) -> int:
+    if args.format == "check":
+        issues = repo_atlas.check_atlas_drift()
+        contract = protocol_contract.build_contract()
+        issues.extend(protocol_contract.audit_contract(contract))
+        path = ROOT / "docs/generated/PROTOCOL-SURFACE.md"
+        if not path.is_file() or path.read_text(encoding="utf-8") != protocol_contract.render_protocol_surface_md(contract):
+            issues.append("协议快照缺失或已漂移：docs/generated/PROTOCOL-SURFACE.md")
+        if issues:
+            print(*issues, sep="\n")
+            print("请核对源码，执行 graph --format sync 后复查差异。")
+            return 1
+        print("图谱、模块索引和协议快照与源码一致。")
+        return 0
     if args.format == "sync":
         atlas = repo_atlas.sync_all_atlas()
         protocol_contract.sync_contract()
@@ -1558,9 +1571,7 @@ def _build_rust_test_bins(selected_names: list[str], env: dict[str, str]) -> tup
         target_to_step[tgt] = name
     r = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     dt = time.monotonic() - t0
-    if r.returncode != 0:
-        err = r.stderr[-1500:].strip() or r.stdout[-1500:].strip()
-        return {}, dt, err
+    diagnostics: list[str] = []
     bins: dict[str, Path] = {}
     for line in r.stdout.splitlines():
         if not line.startswith("{"):
@@ -1569,12 +1580,23 @@ def _build_rust_test_bins(selected_names: list[str], env: dict[str, str]) -> tup
             msg = json.loads(line)
         except Exception:
             continue
+        if msg.get("reason") == "compiler-message":
+            detail = msg.get("message", {})
+            if detail.get("level") == "error" and len(diagnostics) < 4:
+                diagnostics.append((detail.get("rendered") or detail.get("message", "")).strip()[:1200])
+            continue
         if msg.get("reason") != "compiler-artifact" or not msg.get("profile", {}).get("test"):
             continue
         exe = msg.get("executable")
         tname = msg.get("target", {}).get("name", "").replace("-", "_")
         if exe and tname in target_to_step:
             bins[target_to_step[tname]] = Path(exe)
+    if r.returncode != 0:
+        reason = "\n".join(diagnostics) or r.stderr[-1500:].strip() or f"cargo exited {r.returncode}"
+        return {}, dt, reason
+    missing = [name for name in selected_names if name not in bins or not bins[name].is_file()]
+    if missing:
+        return {}, dt, "Missing test binaries: " + ", ".join(missing)
     return bins, dt, None
 
 
@@ -1763,7 +1785,7 @@ def main() -> int:
 
     p_graph = sub.add_parser("graph", help="生成/查看零错误文件夹与架构依赖图谱")
     p_graph.add_argument("--focus", default="", help="只展示指定模块或子路径")
-    p_graph.add_argument("--format", choices=["ascii", "mermaid", "json", "sync"], default="ascii")
+    p_graph.add_argument("--format", choices=["ascii", "mermaid", "json", "check", "sync"], default="ascii")
     p_graph.set_defaults(func=cmd_graph)
 
     p_mem = sub.add_parser("memory", help="结构化记忆账本、滚动归档与时间轴同步")
@@ -1790,7 +1812,11 @@ def main() -> int:
     p_audit.set_defaults(func=cmd_audit)
 
     args = parser.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (repo_atlas.AtlasError, OSError, UnicodeError) as exc:
+        print(f"维护命令失败：{exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

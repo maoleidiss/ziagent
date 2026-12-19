@@ -5,19 +5,31 @@
 """
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections import Counter, defaultdict
 from datetime import date
-import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FINGERPRINT_PATH = ROOT / ".cache/ziagent-atlas-fingerprint"
+FINGERPRINT_VERSION = "content-v2"
+
+
+class AtlasError(RuntimeError):
+    """图谱快照或同步失败时给 CLI 的可读错误。"""
+
+
+def _atlas_json_path() -> Path:
+    """返回当前仓库的 JSON 快照路径（支持测试替换 ROOT）。"""
+    return ROOT / "docs/generated/repo-atlas.json"
 
 # 单向架构层级（数字越小越底层；严禁底层依赖高层或同层成环）
 MODULE_LAYER: dict[str, int] = {
@@ -460,59 +472,120 @@ def extract_route_index() -> dict:
     return routes
 
 
-def compute_source_fingerprint() -> str:
-    """毫秒级计算全仓源码与配置清单（mtime+size）指纹，用于自动增量刷新。"""
-    h = hashlib.sha256()
-    roots = [
+def _fingerprint_candidates() -> list[Path]:
+    """列出图谱真正读取的源码和解析器配置，避免漏算或重复算文件。"""
+    return [
         ROOT / "Cargo.toml",
         ROOT / "crates",
         ROOT / "packages",
         ROOT / "apps/desktop/lib",
+        ROOT / "apps/desktop/shaders",
         ROOT / "apps/desktop/pubspec.yaml",
         ROOT / "apps/mobile/lib",
         ROOT / "apps/mobile/shaders",
         ROOT / "apps/mobile/android/app/src/main/kotlin",
         ROOT / "apps/mobile/pubspec.yaml",
+        # 生成器和预算脚本改变时，即使业务源码不变，快照也必须失效。
+        ROOT / "scripts/repo_atlas.py",
+        ROOT / "scripts/source-budget.py",
+        ROOT / "scripts/install-ziagent.ps1",
+        ROOT / "scripts/install-capabilities.py",
     ]
-    entries: list[str] = []
-    for target in roots:
-        if target.is_file():
-            st = target.stat()
-            entries.append(f"{target.relative_to(ROOT).as_posix()}|{st.st_size}|{st.st_mtime_ns}")
-        elif target.is_dir():
-            for p in target.rglob("*"):
-                if not p.is_file():
-                    continue
-                if p.suffix not in SOURCE_EXTS and p.name not in {"Cargo.toml", "pubspec.yaml"}:
-                    continue
-                rel = p.relative_to(ROOT)
-                if any(part in {"target", "build", ".dart_tool"} for part in rel.parts):
-                    continue
-                st = p.stat()
-                entries.append(f"{rel.as_posix()}|{st.st_size}|{st.st_mtime_ns}")
-    entries.sort()
-    for e in entries:
-        h.update(e.encode("utf-8"))
+
+
+def _iter_fingerprint_files(target: Path) -> list[Path]:
+    if target.is_file():
+        return [target]
+    if not target.is_dir():
+        return []
+    files: list[Path] = []
+    for path in target.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ROOT)
+        if any(part in {"target", "build", ".dart_tool", "__pycache__"} for part in rel.parts):
+            continue
+        if path.suffix in SOURCE_EXTS or path.name in {"Cargo.toml", "pubspec.yaml"}:
+            files.append(path)
+    return files
+
+
+def compute_source_fingerprint() -> str:
+    """按文件内容而非 mtime/size 计算稳定指纹，跨平台且抗时间戳抖动。"""
+    h = hashlib.sha256()
+    h.update(FINGERPRINT_VERSION.encode("ascii"))
+    h.update(b"\0")
+    files: dict[str, Path] = {}
+    for target in _fingerprint_candidates():
+        for path in _iter_fingerprint_files(target):
+            files[path.relative_to(ROOT).as_posix()] = path
+    for rel in sorted(files):
+        path = files[rel]
+        try:
+            digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        except OSError as exc:
+            raise AtlasError(f"无法读取图谱指纹文件 {rel}: {exc}") from exc
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(digest.encode("ascii"))
         h.update(b"\n")
-    return h.hexdigest()[:24]
+    return f"{FINGERPRINT_VERSION}:{h.hexdigest()[:24]}"
 
 
-def ensure_fresh_atlas(quiet: bool = True) -> dict:
-    """若源码指纹变化则 <1s 自动刷新 repo-atlas.json（与协议快照），保证实时零漂移。"""
-    json_path = ROOT / "docs/generated/repo-atlas.json"
+def _read_atlas_cache() -> dict | None:
+    """读取可选的本地 JSON 缓存；损坏缓存按未命中处理，不修改工作区。"""
+    path = _atlas_json_path()
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def ensure_fresh_atlas(quiet: bool = True, *, write: bool = False) -> dict:
+    """返回最新图谱；默认纯内存刷新，只有显式 ``write=True`` 才写本地缓存。"""
     fp = compute_source_fingerprint()
-    saved_fp = FINGERPRINT_PATH.read_text(encoding="utf-8").strip() if FINGERPRINT_PATH.is_file() else ""
-    if json_path.is_file() and saved_fp == fp:
-        return json.loads(json_path.read_text(encoding="utf-8"))
+    cached = _read_atlas_cache()
+    if (cached is not None and cached.get("fingerprint") == fp
+            and isinstance(cached.get("modules"), list) and isinstance(cached.get("routes"), dict)
+            and isinstance(cached.get("budget"), dict) and "upper_bound_lines" in cached["budget"]):
+        return cached
     atlas = build_atlas(fingerprint=fp)
-    gen_dir = ROOT / "docs/generated"
-    gen_dir.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(json.dumps(atlas, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    FINGERPRINT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    FINGERPRINT_PATH.write_text(fp + "\n", encoding="utf-8")
-    if not quiet:
-        print(f"[auto-refresh] 已增量刷新 repo-atlas.json (fp={fp[:10]})")
+    if write:
+        _write_atlas_cache(atlas)
+        if not quiet:
+            print(f"[atlas] 已写入本地缓存 repo-atlas.json (fp={fp[:18]})")
+    elif not quiet:
+        print(f"[atlas] 使用内存中的最新图谱 (fp={fp[:18]})；未写入工作区")
     return atlas
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """原子替换一个输出文件，并在内容未变时保持 mtime，支持 Windows。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == content:
+            return
+    except (OSError, UnicodeError):
+        pass
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _write_atlas_cache(atlas: dict) -> None:
+    _atomic_write_text(_atlas_json_path(), json.dumps(atlas, ensure_ascii=False, indent=2) + "\n")
+    _atomic_write_text(FINGERPRINT_PATH, atlas["fingerprint"] + "\n")
 
 
 def build_atlas(fingerprint: str | None = None) -> dict:
@@ -531,7 +604,7 @@ def build_atlas(fingerprint: str | None = None) -> dict:
             file_entries.append({"path": rel, "lines": nl})
             if nl > 1500:
                 god_files.append({"path": rel, "lines": nl, "module": mod_name})
-        file_entries.sort(key=lambda x: -x["lines"])
+        file_entries.sort(key=lambda x: (-x["lines"], x["path"]))
         mod_path = {
             "ziagent-desktop": "apps/desktop",
             "ziagent-mobile": "apps/mobile",
@@ -551,7 +624,7 @@ def build_atlas(fingerprint: str | None = None) -> dict:
             "files": file_entries,
         })
 
-    god_files.sort(key=lambda x: -x["lines"])
+    god_files.sort(key=lambda x: (-x["lines"], x["path"]))
     desktop_graph = parse_dart_folder_graph("apps/desktop/lib")
     mobile_graph = parse_dart_folder_graph("apps/mobile/lib")
     rust_graphs = {
@@ -561,7 +634,7 @@ def build_atlas(fingerprint: str | None = None) -> dict:
     routes = extract_route_index()
 
     return {
-        "generated_on": date.today().isoformat(),
+        "generated_on": "source-fingerprint:" + (fingerprint or compute_source_fingerprint()),
         "fingerprint": fingerprint or compute_source_fingerprint(),
         "budget": budget,
         "violations": violations,
@@ -593,7 +666,7 @@ def render_l0_summary_md(atlas: dict) -> str:
         )
     lines.extend([
         "",
-        "完整依赖图与子目录关系见 [ARCHITECTURE-MAP.md](ARCHITECTURE-MAP.md)，交互式全景看板见 [atlas.html](atlas.html)。",
+        "完整依赖图见 [ARCHITECTURE-MAP.md](ARCHITECTURE-MAP.md)。交互看板由同步命令在本机生成，见 [维护流程](../governance/atlas.md)。",
     ])
     return "\n".join(lines) + "\n"
 
@@ -748,7 +821,7 @@ def render_modules_index_md(atlas: dict) -> str:
     lines = [
         "# 模块与子项目索引（机器真源同步 · 禁止手填过时统计）",
         "",
-        f"> 同步日期：`{atlas['generated_on']}` · 生产预算：**`{b['upper_bound_lines']:,} / {b['limit']:,}` 行** · 完整可视化图谱见 [ARCHITECTURE-MAP.md](../generated/ARCHITECTURE-MAP.md) 与 [atlas.html](../generated/atlas.html)。",
+        f"> 按源码生成，运行 `graph --format check` 校验 · 生产预算：**`{b['upper_bound_lines']:,} / {b['limit']:,}` 行** · 完整可视化图谱见 [ARCHITECTURE-MAP.md](../generated/ARCHITECTURE-MAP.md) 与 [维护流程](../governance/atlas.md)。",
         "",
         "## 正式模块清单（按单向架构层 L0 → L5 排列）",
         "",
@@ -1014,41 +1087,35 @@ renderRoutes();
 """
 
 
+def _tracked_outputs(atlas: dict) -> dict[Path, str]:
+    return {
+        ROOT / "docs/generated/REPO-ATLAS.md": render_l0_summary_md(atlas),
+        ROOT / "docs/generated/ARCHITECTURE-MAP.md": render_architecture_map_md(atlas),
+        ROOT / "docs/modules/index.md": render_modules_index_md(atlas),
+    }
+
+
 def sync_all_atlas(ledger_entries: list[dict] | None = None) -> dict:
     atlas = build_atlas()
-    gen_dir = ROOT / "docs/generated"
-    gen_dir.mkdir(parents=True, exist_ok=True)
-    (gen_dir / "repo-atlas.json").write_text(
-        json.dumps(atlas, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    FINGERPRINT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    FINGERPRINT_PATH.write_text(atlas["fingerprint"] + "\n", encoding="utf-8")
-    (gen_dir / "REPO-ATLAS.md").write_text(render_l0_summary_md(atlas), encoding="utf-8")
-    (gen_dir / "ARCHITECTURE-MAP.md").write_text(render_architecture_map_md(atlas), encoding="utf-8")
-    (gen_dir / "atlas.html").write_text(render_atlas_html(atlas), encoding="utf-8")
-    (ROOT / "docs/modules/index.md").write_text(render_modules_index_md(atlas), encoding="utf-8")
+    for path, content in _tracked_outputs(atlas).items():
+        _atomic_write_text(path, content)
+    _atomic_write_text(ROOT / "docs/generated/atlas.html", render_atlas_html(atlas, ledger_entries))
+    _write_atlas_cache(atlas)
     return atlas
 
 
 def check_atlas_drift() -> list[str]:
-    """校验 docs/generated/repo-atlas.json 与当前源码 DAG/模块列表/预算是否一致。"""
-    json_path = ROOT / "docs/generated/repo-atlas.json"
-    if not json_path.is_file():
-        return ["缺少 docs/generated/repo-atlas.json，请运行 python -X utf8 scripts/maint-map.py graph --format sync"]
-    saved = json.loads(json_path.read_text(encoding="utf-8"))
-    live = build_atlas()
-    drifts: list[str] = []
-    if live["violations"]:
-        drifts.extend(live["violations"])
-    saved_dag = {m["name"]: m["deps"] for m in saved.get("modules", [])}
-    live_dag = {m["name"]: m["deps"] for m in live.get("modules", [])}
-    if saved_dag != live_dag:
-        drifts.append("模块依赖图已变化，请重新运行 maint-map.py graph --format sync")
-    saved_lines = saved.get("budget", {}).get("upper_bound_lines")
-    live_lines = live.get("budget", {}).get("upper_bound_lines")
-    if saved_lines != live_lines:
-        drifts.append(f"图谱预算快照已漂移（已存 {saved_lines} vs 实时 {live_lines}），请运行 maint-map.py graph --format sync")
-    return drifts
+    """Compare tracked renderings, not an ignored machine-local cache or a wall-clock timestamp."""
+    atlas = build_atlas()
+    issues = list(atlas["violations"])
+    for path, expected in _tracked_outputs(atlas).items():
+        try:
+            if path.read_text(encoding="utf-8") == expected:
+                continue
+        except (OSError, UnicodeError):
+            pass
+        issues.append(f"图谱缺失或已漂移：{path.relative_to(ROOT).as_posix()}")
+    return issues
 
 
 if __name__ == "__main__":

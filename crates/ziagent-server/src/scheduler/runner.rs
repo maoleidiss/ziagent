@@ -251,7 +251,7 @@ async fn execute_job_once(
                 match mgr.open_isolated(job, &rec.run_id).await {
                     Ok(sid) => {
                         let res = mgr.run_prompt(&sid, job).await;
-                        mgr.close_session(&sid).await;
+                        ScheduleHost::close_session(mgr.as_ref(), &sid).await;
                         let sdir = state
                             .read()
                             .await

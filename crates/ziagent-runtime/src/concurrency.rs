@@ -182,7 +182,7 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
     let mut last_reads_any: Vec<usize> = Vec::new();
     let mut last_mutate_any: Option<usize> = None;
     let mut last_tool_search_load: Option<usize> = None;
-    let mut last_agent_spawn: Option<usize> = None;
+    let mut agent_spawns = Vec::new();
 
     for (i, item) in items.iter().enumerate() {
         let mut edge_set = BTreeSet::new();
@@ -196,10 +196,8 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
         }
         if item.name == "agent" {
             let act = item.args.get("action").and_then(Value::as_str).unwrap_or("spawn");
-            if matches!(act, "wait" | "status" | "message" | "cancel" | "followup")
-                && let Some(sp_idx) = last_agent_spawn
-            {
-                edge_set.insert(sp_idx);
+            if matches!(act, "wait" | "status" | "message" | "stop" | "cancel" | "followup" | "resume" | "set_model" | "checkpoint" | "promote") {
+                edge_set.extend(agent_spawns.iter().copied());
             }
         }
 
@@ -272,7 +270,7 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
         if item.name == "agent" {
             let act = item.args.get("action").and_then(Value::as_str).unwrap_or("spawn");
             if matches!(act, "spawn" | "fork") {
-                last_agent_spawn = Some(i);
+                agent_spawns.push(i);
             }
         }
         match access {
@@ -829,126 +827,5 @@ fn is_catastrophic_delete(lower: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn plan_batch_deps_penetrates_tool_search_call_verify() {
-        let edit_args = json!({ "path": "sample.ts", "edits": [] });
-        let verify_call_args = json!({
-            "action": "call",
-            "name": "verify",
-            "arguments": {
-                "checks": [{ "kind": "file_hash", "path": "sample.ts", "expected_hash": "abc" }]
-            }
-        });
-        let edit_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("sample.ts")]));
-        let ts_fp = Touches::Reads(Scope::Paths(vec![]));
-        let deps = plan_batch_deps(&[
-            BatchItem {
-                name: "edit",
-                args: &edit_args,
-                footprint: &edit_fp,
-                is_orchestrator: false,
-            },
-            BatchItem {
-                name: "tool_search",
-                args: &verify_call_args,
-                footprint: &ts_fp,
-                is_orchestrator: false,
-            },
-        ]);
-        assert_eq!(deps[0], Vec::<usize>::new());
-        assert_eq!(
-            deps[1],
-            vec![0],
-            "tool_search(call, verify) must serialize after edit in the same batch"
-        );
-
-        let assessed = assess_tool_effects("tool_search", &verify_call_args, false);
-        assert_ne!(assessed.effects, vec![ToolEffect::RuntimeControl]);
-    }
-
-    fn dep_item<'a>(name: &'a str, args: &'a Value, footprint: &'a Touches) -> BatchItem<'a> {
-        BatchItem {
-            name,
-            args,
-            footprint,
-            is_orchestrator: false,
-        }
-    }
-
-    #[test]
-    fn plan_batch_deps_write_file_then_read_dir_has_edge() {
-        let write_args = json!({ "path": "src/a.rs" });
-        let read_args = json!({ "path": "src" });
-        let write_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("src/a.rs")]));
-        let read_fp = Touches::Reads(Scope::Paths(vec![PathBuf::from("src")]));
-        let deps = plan_batch_deps(&[
-            dep_item("write", &write_args, &write_fp),
-            dep_item("read", &read_args, &read_fp),
-        ]);
-        assert_eq!(deps[0], Vec::<usize>::new());
-        assert_eq!(deps[1], vec![0], "read of ancestor dir src must wait for write src/a.rs");
-    }
-
-    #[test]
-    fn plan_batch_deps_read_dir_then_write_file_has_edge() {
-        let read_args = json!({ "path": "src" });
-        let write_args = json!({ "path": "src/a.rs" });
-        let read_fp = Touches::Reads(Scope::Paths(vec![PathBuf::from("src")]));
-        let write_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("src/a.rs")]));
-        let deps = plan_batch_deps(&[
-            dep_item("read", &read_args, &read_fp),
-            dep_item("write", &write_args, &write_fp),
-        ]);
-        assert_eq!(deps[0], Vec::<usize>::new());
-        assert_eq!(deps[1], vec![0], "write src/a.rs must wait for in-flight read of ancestor dir src");
-    }
-
-    #[test]
-    fn plan_batch_deps_write_dir_then_read_sibling_prefix_no_edge() {
-        let write_args = json!({ "path": "src" });
-        let read_args = json!({ "path": "src2" });
-        let write_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("src")]));
-        let read_fp = Touches::Reads(Scope::Paths(vec![PathBuf::from("src2")]));
-        let deps = plan_batch_deps(&[
-            dep_item("write", &write_args, &write_fp),
-            dep_item("read", &read_args, &read_fp),
-        ]);
-        assert_eq!(deps[0], Vec::<usize>::new());
-        assert_eq!(deps[1], Vec::<usize>::new(), "src2 is not overlapped by src (component semantics)");
-    }
-
-    #[test]
-    fn plan_batch_deps_reads_any_then_write_file_has_edge() {
-        let search_args = json!({ "pattern": "x" });
-        let write_args = json!({ "path": "src/a.rs" });
-        let search_fp = Touches::Reads(Scope::Anything);
-        let write_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("src/a.rs")]));
-        let deps = plan_batch_deps(&[
-            dep_item("search", &search_args, &search_fp),
-            dep_item("write", &write_args, &write_fp),
-        ]);
-        assert_eq!(deps[0], Vec::<usize>::new());
-        assert_eq!(deps[1], vec![0], "ReadsAny (search without path) must serialize before a later file write");
-    }
-
-    #[test]
-    fn plan_batch_deps_mutates_any_depends_on_reads_and_clears_reads_any() {
-        let search_args = json!({ "pattern": "x" });
-        let bash_args = json!({ "command": "cargo test" });
-        let write_args = json!({ "path": "src/a.rs" });
-        let search_fp = Touches::Reads(Scope::Anything);
-        let bash_fp = Touches::Writes(Scope::Anything);
-        let write_fp = Touches::Writes(Scope::Paths(vec![PathBuf::from("src/a.rs")]));
-        let deps = plan_batch_deps(&[
-            dep_item("search", &search_args, &search_fp),
-            dep_item("bash", &bash_args, &bash_fp),
-            dep_item("write", &write_args, &write_fp),
-        ]);
-        assert_eq!(deps[1], vec![0], "MutatesAny must wait for prior ReadsAny");
-        assert_eq!(deps[2], vec![1], "after MutatesAny clears ReadsAny, write depends only on the mutate");
-    }
-}
+#[path = "concurrency_tests.rs"]
+mod tests;

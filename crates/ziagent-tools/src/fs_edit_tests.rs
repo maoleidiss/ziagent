@@ -119,5 +119,13 @@ fn read_does_not_pollute_seen_views_before_delivery() {
     let out3 = futures::executor::block_on(read.call(&mut ctx3, ReadArgs::new(&path_str))).unwrap();
     assert!(out3.as_text().unwrap().starts_with("[FILE_UNCHANGED_STUB:"));
 
+    // Reading another slice (including a speculative read) must not erase delivered views.
+    let mut ctx4 = ToolContext::new();
+    let out4 = futures::executor::block_on(read.call(&mut ctx4, ReadArgs::new(&path_str))).unwrap();
+    assert!(out4.as_text().unwrap().starts_with("[FILE_UNCHANGED_STUB:"));
+    std::fs::write(&file, body.replace("42", "43")).unwrap();
+    let mut ctx5 = ToolContext::new();
+    let out5 = futures::executor::block_on(read.call(&mut ctx5, ReadArgs::new(&path_str))).unwrap();
+    assert!(out5.as_text().unwrap().contains("43 }"));
     std::fs::remove_dir_all(&dir).ok();
 }

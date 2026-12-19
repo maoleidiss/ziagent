@@ -33,6 +33,7 @@ pub(crate) struct ProviderHandler {
     handle: tokio::runtime::Handle,
     downgraded_long_cache: Arc<AtomicBool>,
     downgraded_cache_retention: Arc<AtomicBool>,
+    downgraded_cache_key: Arc<AtomicBool>,
     downgraded_eager_tools: Arc<AtomicBool>,
     downgraded_images: Arc<AtomicBool>,
     downgraded_audio: Arc<AtomicBool>,
@@ -44,7 +45,7 @@ pub(crate) struct ProviderHandler {
 }
 
 fn is_eager_streaming_rejection(err: &ErrorReport) -> bool {
-    if err.http_status != Some(400) {
+    if !matches!(err.http_status, Some(400 | 422)) || err.is_context_overflow() {
         return false;
     }
     let msg = err.message.to_ascii_lowercase();
@@ -116,8 +117,46 @@ fn write_canonical_json(buf: &mut Vec<u8>, v: &Value) {
     }
 }
 
+fn is_cache_key_rejection(err: &ErrorReport) -> bool {
+    if !matches!(err.http_status, Some(400 | 422)) || err.is_context_overflow() {
+        return false;
+    }
+    // 只检查实际报错的字段，不能让回显的请求体或另一条校验错误永久禁用缓存键。
+    let body = err.provider_response_body().unwrap_or(&err.message);
+    let rejected = |s: &str| {
+        ["unknown parameter", "unknown_parameter", "unknown field", "unrecognized", "unsupported",
+         "not supported", "not permitted", "extra_forbidden", "unexpected keyword", "不支持"]
+            .iter().any(|marker| s.contains(marker))
+    };
+    let mentions_key = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|part| part == "prompt_cache_key")
+    };
+    let body = body.to_ascii_lowercase();
+    let Ok(doc) = serde_json::from_str::<Value>(&body) else {
+        return body.lines().any(|s| mentions_key(s) && rejected(s));
+    };
+    let check = |item: &Value| {
+        let msg = item
+            .as_str()
+            .or_else(|| item["message"].as_str())
+            .or_else(|| item["msg"].as_str())
+            .unwrap_or("");
+        let param = item["param"].as_str().or_else(|| item["loc"].as_array()?.last()?.as_str());
+        param.map_or_else(|| mentions_key(msg), |p| p == "prompt_cache_key")
+            && (rejected(msg)
+                || item["code"].as_str().is_some_and(rejected)
+                || item["type"].as_str().is_some_and(rejected))
+    };
+    let error = doc.get("error").or_else(|| doc.get("detail")).unwrap_or(&doc);
+    match error.as_array() {
+        Some(items) => items.iter().any(check),
+        None => check(error),
+    }
+}
+
 fn is_long_cache_rejection(err: &ErrorReport) -> bool {
-    if err.http_status != Some(400) {
+    if err.http_status != Some(400) || err.is_context_overflow() {
         return false;
     }
     let msg = err.message.to_ascii_lowercase();
@@ -578,6 +617,7 @@ impl ProviderHandler {
             handle,
             downgraded_long_cache: Arc::new(AtomicBool::new(false)),
             downgraded_cache_retention: Arc::new(AtomicBool::new(false)),
+            downgraded_cache_key: Arc::new(AtomicBool::new(false)),
             downgraded_eager_tools: Arc::new(AtomicBool::new(false)),
             downgraded_images: Arc::new(AtomicBool::new(false)),
             downgraded_audio: Arc::new(AtomicBool::new(false)),
@@ -659,10 +699,10 @@ impl ProviderHandler {
         if let Some(temperature) = request.temperature {
             options = options.with_temperature(temperature);
         }
-        if matches!(
-            self.config.protocol,
-            Protocol::OpenaiChat | Protocol::OpenaiResponses
-        ) {
+        if self.config.cache.supported
+            && matches!(self.config.protocol, Protocol::OpenaiChat | Protocol::OpenaiResponses)
+            && !self.downgraded_cache_key.load(Ordering::Relaxed)
+        {
             options.prompt_cache_key = request.options.cache_key.clone();
         }
         if should_send_session_headers(&self.config) {
@@ -688,7 +728,8 @@ impl ProviderHandler {
             .reasoning
             .wire(self.config.protocol, effective_reasoning)
             .map_err(|e| invalid(e.to_string()))?;
-        if self.config.cache.prompt_cache_options
+        if self.config.cache.supported
+            && self.config.cache.prompt_cache_options
             && matches!(
                 self.config.protocol,
                 Protocol::OpenaiChat | Protocol::OpenaiResponses
@@ -815,22 +856,12 @@ impl ProviderHandler {
             self.media_policy(),
             self.config.cache.supported,
         )?;
-        if self.downgraded_eager_tools.load(Ordering::Relaxed)
-            && let Some(tools) = chat.tools.as_mut()
-        {
-            for t in tools {
-                t.eager_input_streaming = None;
-            }
-        }
         // Prefix-drift detection only applies when a cache_key scopes the
         // session; without one, skip the canonical serialization of the
         // whole tools/system prefix on every request.
-        let prefix_hash = if eff_req.options.cache_key.is_some() {
-            static_prefix_hash(&chat)
-        } else {
-            String::new()
-        };
-        let prior_hit = match eff_req.options.cache_key.as_deref() {
+        let tracked_key = eff_req.options.cache_key.as_deref().filter(|_| self.config.cache.supported);
+        let prefix_hash = tracked_key.map(|_| static_prefix_hash(&chat)).unwrap_or_default();
+        let prior_hit = match tracked_key {
             Some(cache_key) => self.track_prefix_drift(cache_key, &prefix_hash, identity),
             None => false,
         };
@@ -857,28 +888,31 @@ impl ProviderHandler {
             }),
         );
         let mut cur_req_owned: Option<CompletionRequest> = None;
-        let mut media_flags = crate::media_compat::chat_media_flags(&chat);
-        let mut chat_opt = Some(chat);
         let (mut stream, mut pending_first) = {
             let mut attempt = 0u8;
             loop {
                 attempt += 1;
-                let active_chat = match chat_opt.take() {
-                    Some(c) => c,
-                    None => {
-                        let rebuilt = to_request_with_policy(
-                            cur_req_owned.as_ref().unwrap_or(eff_req),
-                            &self.origin(),
-                            self.media_policy(),
-                            self.config.cache.supported,
-                        )?;
-                        media_flags = crate::media_compat::chat_media_flags(&rebuilt);
-                        rebuilt
+                // 请求重建会重新附加 eager_input_streaming，必须在每次送出前应用兼容策略。
+                let mut sent_eager = false;
+                if self.config.protocol == Protocol::Anthropic
+                    && let Some(tools) = chat.tools.as_mut()
+                {
+                    let disabled = self.downgraded_eager_tools.load(Ordering::Relaxed);
+                    for t in tools {
+                        if disabled {
+                            t.eager_input_streaming = None;
+                        }
+                        sent_eager |= t.eager_input_streaming == Some(true);
                     }
-                };
+                }
+                let media_flags = crate::media_compat::chat_media_flags(&chat);
                 let res = self
                     .client
-                    .exec_chat_stream(self.target.clone(), active_chat, Some(&options))
+                    .exec_chat_stream(
+                        self.target.clone(),
+                        std::mem::take(&mut chat),
+                        Some(&options),
+                    )
                     .await
                     .map_err(sdk_error);
                 let err: ErrorReport = match res {
@@ -893,13 +927,15 @@ impl ProviderHandler {
                     Err(err) => err,
                 };
                 match err {
+                    // 转发端不认请求体缓存键：只撤下这个字段，保留会话头、断点和推理参数。
+                    err if attempt < 5 && options.prompt_cache_key.is_some() && is_cache_key_rejection(&err) => {
+                        self.downgraded_cache_key.store(true, Ordering::Relaxed);
+                        options.prompt_cache_key = None;
+                    }
                     err if attempt < 5 && cur_req_owned.as_ref().unwrap_or(eff_req).options.cache == Some(ziagent_core::completion::CacheRetention::Long) && is_long_cache_rejection(&err) => {
                         self.downgraded_long_cache.store(true, Ordering::Relaxed);
                         let mut fallback = cur_req_owned.take().unwrap_or_else(|| eff_req.clone());
                         fallback.options.cache = Some(ziagent_core::completion::CacheRetention::Short);
-                        let rebuilt = to_request_with_policy(&fallback, &self.origin(), self.media_policy(), self.config.cache.supported)?;
-                        media_flags = crate::media_compat::chat_media_flags(&rebuilt);
-                        chat_opt = Some(rebuilt);
                         options = self.options_with_agent(&fallback, agent_id)?;
                         if ziagent_core::telemetry::diagnostic::enabled() {
                             options = options.with_raw_frame_sink(DiagnosticFrameSink { identity: identity.clone() });
@@ -910,16 +946,13 @@ impl ProviderHandler {
                         self.downgraded_cache_retention.store(true, Ordering::Relaxed);
                         let mut fallback = cur_req_owned.take().unwrap_or_else(|| eff_req.clone());
                         fallback.options.cache = Some(ziagent_core::completion::CacheRetention::None);
-                        let rebuilt = to_request_with_policy(&fallback, &self.origin(), self.media_policy(), self.config.cache.supported)?;
-                        media_flags = crate::media_compat::chat_media_flags(&rebuilt);
-                        chat_opt = Some(rebuilt);
                         options = self.options_with_agent(&fallback, agent_id)?;
                         if ziagent_core::telemetry::diagnostic::enabled() {
                             options = options.with_raw_frame_sink(DiagnosticFrameSink { identity: identity.clone() });
                         }
                         cur_req_owned = Some(fallback);
                     }
-                    err if attempt < 5 && self.config.protocol == Protocol::Anthropic && !self.downgraded_eager_tools.load(Ordering::Relaxed) && is_eager_streaming_rejection(&err) => {
+                    err if attempt < 5 && sent_eager && is_eager_streaming_rejection(&err) => {
                         self.downgraded_eager_tools.store(true, Ordering::Relaxed);
                     }
                     err if attempt < 8 && is_effort_rejection(&err, self.effective_wire_reasoning_capped(cur_req_owned.as_ref().unwrap_or(eff_req).options.reasoning)) => {
@@ -938,9 +971,6 @@ impl ProviderHandler {
                         );
                         let mut fallback = cur_req_owned.take().unwrap_or_else(|| eff_req.clone());
                         fallback.options.reasoning = lower;
-                        let rebuilt = to_request_with_policy(&fallback, &self.origin(), self.media_policy(), self.config.cache.supported)?;
-                        media_flags = crate::media_compat::chat_media_flags(&rebuilt);
-                        chat_opt = Some(rebuilt);
                         options = self.options_with_agent(&fallback, agent_id)?;
                         if ziagent_core::telemetry::diagnostic::enabled() {
                             options = options.with_raw_frame_sink(DiagnosticFrameSink { identity: identity.clone() });
@@ -955,18 +985,15 @@ impl ProviderHandler {
                             MediaDowngradeKind::Video => self.downgraded_video.store(true, Ordering::Relaxed),
                             MediaDowngradeKind::Documents => self.downgraded_documents.store(true, Ordering::Relaxed),
                         }
-                        let rebuilt = to_request_with_policy(cur_req_owned.as_ref().unwrap_or(eff_req), &self.origin(), self.media_policy(), self.config.cache.supported)?;
-                        media_flags = crate::media_compat::chat_media_flags(&rebuilt);
-                        chat_opt = Some(rebuilt);
                     }
                     err => return Err(err),
                 }
-                if self.downgraded_eager_tools.load(Ordering::Relaxed)
-                    && let Some(c) = chat_opt.as_mut()
-                    && let Some(tools) = c.tools.as_mut()
-                {
-                    for t in tools { t.eager_input_streaming = None; }
-                }
+                chat = to_request_with_policy(
+                    cur_req_owned.as_ref().unwrap_or(eff_req),
+                    &self.origin(),
+                    self.media_policy(),
+                    self.config.cache.supported,
+                )?;
             }
         };
         let (mut text, mut open) = (String::new(), false);
@@ -1277,7 +1304,7 @@ impl ProviderHandler {
                         .filter(|b| b.as_tool_call().is_some())
                         .count();
                     let finish_label = format!("{:?}", response.finish_reason());
-                    if let Some(cache_key) = eff_req.options.cache_key.as_deref() {
+                    if let Some(cache_key) = tracked_key {
                         let input_tokens = usage.input_tokens.unwrap_or(0);
                         let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
                         let streak = self
