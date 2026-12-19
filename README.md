@@ -15,9 +15,9 @@ ZiAgent 是运行在你自己电脑上的 Rust Harness：你用一句话交代�
 
 ## 快速开始
 
-1. 从 [Release v0.44.7](https://github.com/maoleidiss/ziagent/releases/tag/v0.44.7) 下载 `ZiAgent-Setup-0.44.7.exe`，双击安装（默认装到 `%LOCALAPPDATA%\Programs\ZiAgent`，界面里可改目录）。也可以下载免安装的便携 ZIP 解压即用。
+1. 从 [Release v0.44.7](https://github.com/maoleidiss/ziagent/releases/tag/v0.44.7) 下载 `ZiAgent-Setup-0.44.7-windows-x64.exe`，双击安装（默认装到 `%LOCALAPPDATA%\Programs\ZiAgent`，界面里可改目录）。也可以下载免安装的便携 ZIP `ZiAgent-0.44.7-windows-x64-portable.zip` 解压即用。
 2. 打开 ZiAgent，在设置里填上你自己的模型服务地址和密钥即可开工（也可以用 `ZIAGENT_API_KEY` 等环境变量，详见下方“从源码构建”）。会话与配置保存在 `~/.ziagent`，和安装目录分开，卸载不会删掉它们。
-3. 手机端：安装 [Releases 里的 APK](https://github.com/maoleidiss/ziagent/releases/download/v0.44.7/ZiAgent-Mobile-1.22.0-release.apk)（仅 arm64-v8a），在电脑端打开“连接”扫码配对。
+3. 手机端：安装 [Release 里的 arm64-v8a 版 APK](https://github.com/maoleidiss/ziagent/releases/download/v0.44.7/ZiAgent-Mobile-1.22.0-android-arm64-v8a.apk)（按手机架构选包：arm64-v8a 是主流，另有 armeabi-v7a 32 位版和 x86_64 模拟器版在同一个 Release 页），在电脑端打开“连接”扫码配对。
 
 > Windows 安装包暂未做代码签名，首次运行可能出现 SmartScreen 提示，请先核对 Release 页上的 SHA256。
 

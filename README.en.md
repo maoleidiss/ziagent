@@ -15,9 +15,9 @@ ZiAgent is a Rust harness that runs on your own computer: give it a goal in one 
 
 ## Quick start
 
-1. Download `ZiAgent-Setup-0.44.7.exe` from [Release v0.44.7](https://github.com/maoleidiss/ziagent/releases/tag/v0.44.7) and run the installer (default location: `%LOCALAPPDATA%\Programs\ZiAgent`; you can pick another folder). A portable ZIP is available too — unzip and run.
+1. Download `ZiAgent-Setup-0.44.7-windows-x64.exe` from [Release v0.44.7](https://github.com/maoleidiss/ziagent/releases/tag/v0.44.7) and run the installer (default location: `%LOCALAPPDATA%\Programs\ZiAgent`; you can pick another folder). A portable ZIP (`ZiAgent-0.44.7-windows-x64-portable.zip`) is available too — unzip and run.
 2. Open ZiAgent and enter your own model endpoint and API key in Settings (or use env vars such as `ZIAGENT_API_KEY`; see "Build from source"). Sessions and settings live in `~/.ziagent`, separate from the install folder, and survive uninstall.
-3. On your phone, install the [APK from the release](https://github.com/maoleidiss/ziagent/releases/download/v0.44.7/ZiAgent-Mobile-1.22.0-release.apk) (arm64-v8a only), then scan the QR code shown in the desktop app's Connections panel to pair.
+3. On your phone, install the [arm64-v8a APK from the release](https://github.com/maoleidiss/ziagent/releases/download/v0.44.7/ZiAgent-Mobile-1.22.0-android-arm64-v8a.apk) — pick the build for your device architecture (arm64-v8a is the mainstream one; armeabi-v7a 32-bit and x86_64 emulator builds are on the same release page) — then scan the QR code shown in the desktop app's Connections panel to pair.
 
 > The Windows installer is not code-signed yet, so SmartScreen may warn on first run — please verify the SHA256 on the release page first.
 
