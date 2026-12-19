@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "packages": {
+    "arxiv": {
+      "builtin": true,
+      "source": "https://info.arxiv.org/help/api/index.html",
+      "requirements": [],
+      "description": "arXiv paper research: load native `arxiv_search` via `tool_search` for official Atom API queries, paired with `read` for downloaded PDFs.",
+      "method": "Load `arxiv_search` via `tool_search` (action=\"load\", name=\"arxiv_search\") to search by query (ti:/au:/abs:/cat:/all:), id_list, sort, and pagination. For full-text reading, download `https://arxiv.org/pdf/<id>.pdf` to a temp path via `bash` and inspect with `read` (native PDF extraction) or PyMuPDF. Cite exact titles, authors, and versions from API results."
+    },
+    "web": {
+      "builtin": true,
+      "source": "ZiAgent Native Web Tools",
+      "requirements": [],
+      "description": "Public web research: load native `web_search` and `web_fetch` (paginated Markdown) via `tool_search`.",
+      "method": "Load `web_search` (supports domain filters) and `web_fetch` (supports markdown/text/html, offset_chars/max_chars pagination, and SSRF protection blocking private/metadata IPs) via `tool_search`. Load `skill:desktop` when desktop GUI interaction is needed."
+    },
+    "desktop": {
+      "builtin": true,
+      "source": "agent-desktop CLI (OS accessibility trees)",
+      "requirements": [],
+      "description": "Desktop GUI automation via `agent-desktop` CLI (accessibility tree snapshot/find/click/type/set-value/wait/screenshot) over `bash`. Default is BACKGROUND mode: strict headless semantic delivery by element ref — never moves the real cursor or steals foreground focus.",
+      "method": "Invoke `agent-desktop` via `bash` (outputs `{ok, data|error}` JSON): start with `agent-desktop status` and `agent-desktop snapshot --skeleton --app \"<App>\" -i --compact`, then drill down with `--root @ref` and run `click`/`set-value`/`toggle`/`expand`/`check`/`press`/`wait`/`screenshot` on element refs. Single-quote `@ref` in PowerShell (e.g. `'@s1:e3'`). BACKGROUND RULES (default, 1.4.1 strict headless): (1) Never add `--headed`, `focus-window`, `mouse-move`/`hover`/`drag`/`double-click`, or any physical-input path unless the user explicitly asked for real cursor/keyboard input in this turn — and never escalate to `--headed` as failure recovery; if a command fails closed / POLICY_DENIED in headless mode, report that honestly instead. (2) Observe-act-observe: after every action re-snapshot or `get` the element to verify; `disposition.delivery=delivered_unverified` or `effect=not_observed` is NOT success. Repeat an action only when `disposition.retry` is `\"safe\"`; on STALE_REF/AMBIGUOUS_TARGET take a fresh snapshot and pick a fresh ref. (3) A minimized window reports elements offscreen: use `agent-desktop restore --app \"<App>\"` and re-snapshot — do not reflexively `focus-window`. (4) Prefer semantic value/text actions (`set-value`/`clear`, `type` on a focused text ref) over coordinate clicking; coordinate `mouse-click --window-id/--window-xy` headless is a last resort, never a screen-coordinate physical click."
+    },
+    "office": {
+      "source": "https://python-docx.readthedocs.io/ ; https://openpyxl.readthedocs.io/ ; https://python-pptx.readthedocs.io/ ; https://pymupdf.readthedocs.io/",
+      "requirements": [
+        "python-docx==1.2.0",
+        "openpyxl==3.1.5",
+        "python-pptx==1.0.2",
+        "pypdf==7.1.1",
+        "PyMuPDF==1.26.7",
+        "Pillow==13.0.0",
+        "reportlab==5.1.0"
+      ],
+      "description": "Office & PDF manipulation (DOCX, XLSX, PPTX, PDF) via capability Python runtime and `bash`.",
+      "method": "Run Python scripts using the returned `python` path via `bash`. Use `docx.Document` for DOCX preserving existing styles; `openpyxl` for XLSX preserving formulas (`data_only=True` reads cached values only and does not recalculate); `pptx.Presentation` for PPTX; `pymupdf.open` for PDF text/page rendering (`get_pixmap(matrix=pymupdf.Matrix(1.5,1.5))`) and `reportlab` for creating PDFs (explicitly select an installed CJK font when needed). Use `office_engine` for headless conversion/recalculation if present; otherwise report layout/recalculation as unverified."
+    },
+    "media": {
+      "source": "https://pillow.readthedocs.io/ ; https://ffmpeg.org/documentation.html",
+      "requirements": [
+        "Pillow==13.0.0"
+      ],
+      "description": "Image, audio, and video processing via Pillow and ffmpeg/ffprobe over `bash`.",
+      "method": "Use Pillow (`PIL.Image`) with the returned Python path for images and reopen after saving to verify dimensions/mode/format. Use the returned `ffmpeg`/`ffprobe` paths (or load `skill:components` to locate them); probe with `ffprobe -v error -show_format -show_streams -of json` before processing, verify streams/duration/dimensions afterward, and run `ffmpeg -v error -i <out> -f null -` to decode-check. Avoid `-y` overwrites unless confirmed; do not claim visual/audio quality solely from process exit codes."
+    },
+    "problem-reframing": {
+      "builtin": true,
+      "source": "ZiAgent research strategy; https://arxiv.org/abs/2606.13566 ; https://arxiv.org/abs/2606.08251",
+      "requirements": [],
+      "description": "Problem reframing methodology skill backed by real tool evidence.",
+      "method": "Preserve the original problem, immutable goal, known facts, unprovables, and observable acceptance. Break broad questions into falsifiable sub-questions; record the triggering evidence whenever reframing representation without relaxing user requirements. Update hypotheses via `research_update`."
+    },
+    "analogical-discovery": {
+      "builtin": true,
+      "source": "ZiAgent research strategy; https://arxiv.org/abs/2605.11258",
+      "requirements": [],
+      "description": "Analogical discovery methodology skill backed by real tool evidence.",
+      "method": "Seek cross-domain analogies with shared mechanisms/constraints; state explicit mappings, validity conditions, and counterexamples. Treat analogies as conjectures until positive and negative experiments upgrade evidence labels using real artifact/read citations."
+    },
+    "formal-proof": {
+      "builtin": true,
+      "source": "ZiAgent research strategy; https://arxiv.org/abs/2605.22763 ; https://arxiv.org/abs/2610.02191",
+      "requirements": [],
+      "description": "Formal verification methodology skill backed by real prover output.",
+      "method": "Formalize propositions, assumptions, boundaries, and proof obligations first. Run an installed prover via `bash` and save source, version, command, and exit code; only mark `formal_proof` after actual prover success. Keep manual derivations labeled `conjecture` or `review_pending`."
+    },
+    "kernel-benchmarking": {
+      "builtin": true,
+      "source": "ZiAgent research strategy; https://arxiv.org/abs/2608.14560",
+      "requirements": [],
+      "description": "Kernel/performance benchmarking methodology skill with controlled measurements.",
+      "method": "Fix inputs, versions, hardware, correctness baseline, and measurement protocol. Verify equivalence first, warm up, then record latency/peak memory and child processes separately. Report repeated-run distributions and variance; run only representative task scenarios."
+    },
+    "program-evolution": {
+      "builtin": true,
+      "source": "ZiAgent research strategy; https://arxiv.org/abs/2611.14514",
+      "requirements": [],
+      "description": "Iterative program evolution methodology skill driven by fixed acceptance tests.",
+      "method": "Keep the current best candidate, version, and real evaluation artifacts. Propose explainable single changes and compare under identical correctness/performance checks; preserve counterexamples, diagnostics, and rollback info. Switch approach after 3 identical failures and stop at budget without weakening tests."
+    }
+  }
+}

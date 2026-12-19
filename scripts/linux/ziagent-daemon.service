@@ -1,0 +1,20 @@
+# ZiAgent daemon as a systemd *user* service (native Linux installs).
+# Install with scripts/install-linux-daemon.sh --with-systemd, or manually:
+#   cp ziagent-daemon.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ziagent-daemon
+[Unit]
+Description=ZiAgent daemon (native Linux backend)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.ziagent/bin/ziagent-daemon
+Environment=ZIAGENT_HOME=%h/.ziagent
+Restart=on-failure
+RestartSec=3
+# The daemon manages its own child processes; let systemd reap the cgroup.
+KillMode=control-group
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

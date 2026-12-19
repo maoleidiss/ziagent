@@ -1,0 +1,25 @@
+[package]
+name = "ziagent-mobile-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "ziagent_net"
+crate-type = ["cdylib", "staticlib", "rlib"]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+iroh.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
+uuid = { workspace = true, features = ["v4"] }
+ziagent-iroh-wire = { path = "../ziagent-iroh-wire" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"

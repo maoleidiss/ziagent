@@ -1,0 +1,46 @@
+[package]
+name = "ziagent-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+doctest = false
+
+[dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "fs"] }
+base64 = { "workspace" = true }
+futures = { "workspace" = true }
+ignore = { "workspace" = true }
+regex = { "workspace" = true }
+memchr = { "workspace" = true }
+sha2 = { "workspace" = true }
+flate2 = "1.1"
+encoding_rs = "0.8"
+quick-xml = "0.42"
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
+ziagent-core = { path = "../ziagent-core" }
+schemars = { "workspace" = true }
+serde = { "workspace" = true, "features" = ["derive"] }
+serde_json = { "workspace" = true }
+similar = { "workspace" = true }
+unicode-segmentation = { "workspace" = true }
+unicode-width = { "workspace" = true }
+portable-pty = "=0.9.0"
+uuid = { workspace = true, features = ["v4"] }
+diffy = "=0.4.2"
+vt100 = "=0.16.2"
+
+[target."cfg(unix)".dependencies]
+libc = { "workspace" = true }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "job-object", "creation-flags"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"

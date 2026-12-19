@@ -1,0 +1,24 @@
+[package]
+name = "ziagent-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+doctest = false
+
+[dependencies]
+ziagent-core = { path = "../ziagent-core" }
+base64 = { "workspace" = true }
+memchr = { "workspace" = true }
+serde = { "workspace" = true, "features" = ["derive"] }
+serde_json = { "workspace" = true }
+thiserror = { "workspace" = true }
+
+[features]
+default = []
+fs = []

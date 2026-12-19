@@ -1,0 +1,47 @@
+[package]
+name = "ziagent-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ziagent-doctor"
+path = "src/main.rs"
+
+[dependencies]
+ziagent-core = { path = "../ziagent-core" }
+ziagent-harness-ext = { path = "../ziagent-harness-ext" }
+ziagent-provider = { path = "../ziagent-provider" }
+ziagent-runtime = { path = "../ziagent-runtime" }
+ziagent-memory = { path = "../ziagent-memory", features = ["fs"] }
+ziagent-tools = { path = "../ziagent-tools" }
+base64.workspace = true
+thiserror.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
+schemars.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "process", "io-util", "fs"] }
+futures.workspace = true
+glob.workspace = true
+regex.workspace = true
+serde_yaml = "0.9"
+sha2.workspace = true
+tempfile = "3"
+rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }
+url.workspace = true
+process-wrap = { version = "=10.0.1", default-features = false, features = ["tokio1", "job-object", "creation-flags", "process-group", "kill-on-drop"] }
+
+[dev-dependencies]
+ziagent-core = { path = "../ziagent-core", features = ["test-utils"] }
+serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_System_Threading"] }

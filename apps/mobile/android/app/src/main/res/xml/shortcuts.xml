@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="compose_moment"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_moment"
+        android:shortcutLongLabel="@string/shortcut_moment_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ziagent.mobile"
+            android:targetClass="com.ziagent.mobile.MainActivity">
+            <extra android:name="zi_tab" android:value="moments" />
+            <extra android:name="zi_compose_moment" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="ask_companion"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_home"
+        android:shortcutLongLabel="@string/shortcut_home_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ziagent.mobile"
+            android:targetClass="com.ziagent.mobile.MainActivity">
+            <extra android:name="zi_tab" android:value="home" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_sessions"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_sessions"
+        android:shortcutLongLabel="@string/shortcut_sessions_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ziagent.mobile"
+            android:targetClass="com.ziagent.mobile.MainActivity">
+            <extra android:name="zi_tab" android:value="sessions" />
+        </intent>
+    </shortcut>
+</shortcuts>

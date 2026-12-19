@@ -1,0 +1,4 @@
+#!/bin/sh
+# 可选本地 Hook（通过 `git config core.hooksPath .githooks` 启用）：
+# 每次本地 commit 后静默刷新图谱指纹缓存；ensure_fresh_atlas 会在指纹变化时写入已跟踪的 docs/generated/repo-atlas.json（不触碰暂存区），提交后可能留下该文件的未暂存改动，属预期行为。
+python -X utf8 -c "import sys; sys.path.insert(0, 'scripts'); import repo_atlas; repo_atlas.ensure_fresh_atlas(quiet=True)" >/dev/null 2>&1 || true

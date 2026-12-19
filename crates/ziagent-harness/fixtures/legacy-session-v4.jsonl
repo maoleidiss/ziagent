@@ -1,0 +1,13 @@
+{"seq":0,"n":0,"t":1794977348143,"type":"header","format":"zagent-session/4","log":"legacy-agent","lineage":4351597452340055995}
+{"seq":1,"n":1,"t":1794977348145,"type":"state","key":"zagent_runtime::agent::ToolAccess","value":"All"}
+{"seq":2,"n":2,"t":1794977348147,"type":"state","key":"zagent_runtime::agent::SystemPrompt","value":"legacy system prompt must be replaced"}
+{"seq":3,"n":3,"t":1794977348147,"type":"state","key":"zagent::model","value":"configured/gemini-3.8-flash-tiered"}
+{"seq":4,"n":4,"t":1794977348148,"type":"state","key":"zagent_runtime::agent::ToolAccess","value":{"Only":["read"]}}
+{"seq":5,"n":5,"t":1794977348157,"type":"push","entries":[{"message":{"role":"user","content":[{"type":"text","text":"legacy user text zagent remains literal"}]},"id":0}]}
+{"seq":6,"n":6,"t":1794977348158,"by":{"kind":"z_agent"},"type":"aside","id":0,"aside":{"kind":"zagent.turn","after":0,"author":{"kind":"z_agent"},"value":{"index":0,"start":0}}}
+{"seq":7,"n":7,"t":1794977364551,"type":"push","entries":[{"message":{"role":"assistant","content":[{"type":"toolcall","id":{"provider":"call_2345479385573167555"},"function":{"name":"read","arguments":{"path":"input.txt"}}}],"origin":{"api":"gemini","provider":"configured","model":"gemini-3.8-flash-tiered"},"stop":"tool_use"},"id":1}]}
+{"seq":8,"n":8,"t":1794977364555,"type":"state","key":"zagent_runtime::agent::LastUsage","value":{"usage":{"input_tokens":13996,"output_tokens":152,"total_tokens":14148,"reasoning_tokens":136},"through":1}}
+{"seq":9,"n":9,"t":1794977364558,"type":"push","entries":[{"message":{"role":"user","content":[{"type":"toolresult","call":{"provider":"call_2345479385573167555"},"name":"read","content":[{"type":"text","text":"LEGACY_READ_OK"}]}]},"id":2,"facts":[[{"provider":"call_2345479385573167555"},{"files_read":[{"path":"legacy/input.txt","hash":"cbd01fa2cf7c76d62a180ee735b5214f6bf3224c1d1b75a41f35a8ec351075d8","lines":{"first":1,"count":1,"total":1}}],"zagent.at":{"reply":1,"index":0}}]]}]}
+{"seq":10,"n":10,"t":1794977381185,"type":"push","entries":[{"message":{"role":"assistant","content":[{"type":"text","text":"legacy answer"}],"origin":{"api":"gemini","provider":"configured","model":"gemini-3.8-flash-tiered"},"stop":"stop"},"id":3}]}
+{"seq":11,"n":11,"t":1794977381186,"by":{"kind":"z_agent"},"type":"aside","id":0,"aside":{"kind":"zagent.turn","after":0,"author":{"kind":"z_agent"},"value":{"index":0,"start":0,"end":{"how":"answered","by":3}}}}
+{"seq":12,"n":12,"t":1794977381187,"type":"state","key":"zagent_runtime::agent::LastUsage","value":{"usage":{"input_tokens":14175,"output_tokens":51,"total_tokens":14226,"cached_input_tokens":11938,"reasoning_tokens":42},"through":3}}

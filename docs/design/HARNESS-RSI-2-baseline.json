@@ -1,0 +1,172 @@
+{
+  "scope": {
+    "code": "23160e2",
+    "sample_timezone": "8:00:00",
+    "source": "local project only, aggregate counts; prefixes count physical lines in original order including newlines; no estimates of task success",
+    "as_of_local": "2026-12-19T16:21:26+08:00"
+  },
+  "experience": {
+    "prefix_lines": 514,
+    "sha256": "bd910c55df1a77c37fb0bd600890cbb61ac3437811e3c8296f9be9561e487ff5",
+    "timestamp_ms_min_max": [
+      1796780745650,
+      1797668045881
+    ],
+    "rows_by_prefix": {
+      "pitfall": 99,
+      "recover": 197,
+      "workflow": 218
+    },
+    "last_24h_ending_at_max_by_prefix": {
+      "workflow": 28,
+      "recover": 26,
+      "pitfall": 22
+    },
+    "recover_distinct_pattern_keys": 111,
+    "recover_rows_reward_ge_0_85": 161,
+    "recover_sequence_length_histogram": {
+      "0": 1,
+      "1": 7,
+      "2": 4,
+      "3": 6,
+      "4": 4,
+      "5": 6,
+      "6": 4,
+      "7": 8,
+      "8": 157
+    },
+    "recover_with_session_or_run_id": 0,
+    "missing_sequence_example_line": 445,
+    "workflow_sorted_without_recovery_order": 218,
+    "matched_workflow_draft_files": 38,
+    "drafts_with_order_instruction_and_sorted_list": 32
+  },
+  "utility": {
+    "sha256": "5b757f1e5e576c87a4eacd3ac48f4ac60f209a3c49c5c5e30681841c9cc095f4",
+    "records": 37,
+    "recover_ids_matching_both_disk_and_ledger": 14,
+    "matched_probation_nonretired_zero_exposure": 14,
+    "id_contains_audit_or_probe": 12,
+    "matching_nonretired": 10
+  },
+  "autodream": {
+    "sha256": "be671fba4b32e8eb6753a73eb1b6d3922b170faaedf6ba1b19622ff84a4bb9db",
+    "consolidated_at_ms": 1797584701563,
+    "patterns_in_digest": 0,
+    "scan_source_exists": false,
+    "experience_rows_with_recorded_timestamp_before_digest": 453,
+    "distinct_keys_in_last_200_of_those_rows_by_append_order": 88,
+    "note": "retrospective calculation from current ledger, not a replay of the old daemon"
+  },
+  "one_session": {
+    "session_prefix": "968bea30",
+    "prefix_lines": 5330,
+    "sha256": "9c6cd5950ad1934b35561ca9376727da9155d90583b00ffda7a1bf7256e83424",
+    "settled_records": {
+      "success": 845,
+      "error": 14
+    },
+    "distinct_runtime_operation_pairs": 859,
+    "joined_via_reply_and_call": 859,
+    "duplicate_call_keys_in_push": 0,
+    "fact_presence": {
+      "files_changed": 91,
+      "files_read": 297,
+      "output_cut": 242,
+      "ziagent.artifact": 46,
+      "ziagent.execution": 859
+    },
+    "compaction": [
+      {
+        "line": 1121,
+        "objective_len": 422,
+        "objective_hash_prefix": "586502fc",
+        "contains_Timeline": true,
+        "contains_Harness": false
+      },
+      {
+        "line": 2448,
+        "objective_len": 422,
+        "objective_hash_prefix": "586502fc",
+        "contains_Timeline": true,
+        "contains_Harness": false
+      },
+      {
+        "line": 3339,
+        "objective_len": 422,
+        "objective_hash_prefix": "586502fc",
+        "contains_Timeline": true,
+        "contains_Harness": false
+      },
+      {
+        "line": 5057,
+        "objective_len": 422,
+        "objective_hash_prefix": "586502fc",
+        "contains_Timeline": true,
+        "contains_Harness": false
+      }
+    ],
+    "overlap_example": [
+      {
+        "line": 1979,
+        "started_line": 1973,
+        "tool": "edit",
+        "file_basename": "pubspec.yaml",
+        "status": "error",
+        "changed_fact": false,
+        "same_path_as_1979": true,
+        "same_batch_as_1979": true
+      },
+      {
+        "line": 1980,
+        "started_line": 1974,
+        "tool": "edit",
+        "file_basename": "runner.rc",
+        "status": "success",
+        "changed_fact": true,
+        "same_path_as_1979": false,
+        "same_batch_as_1979": true
+      },
+      {
+        "line": 1983,
+        "started_line": 1975,
+        "tool": "edit",
+        "file_basename": "changelog.md",
+        "status": "success",
+        "changed_fact": true,
+        "same_path_as_1979": false,
+        "same_batch_as_1979": true
+      },
+      {
+        "line": 2002,
+        "started_line": 2001,
+        "tool": "read",
+        "file_basename": "pubspec.yaml",
+        "status": "success",
+        "changed_fact": false,
+        "same_path_as_1979": true,
+        "same_batch_as_1979": false
+      },
+      {
+        "line": 2014,
+        "started_line": 2010,
+        "tool": "edit",
+        "file_basename": "pubspec.yaml",
+        "status": "success",
+        "changed_fact": true,
+        "same_path_as_1979": true,
+        "same_batch_as_1979": false
+      },
+      {
+        "line": 2171,
+        "started_line": 2165,
+        "tool": "edit",
+        "file_basename": "pubspec.yaml",
+        "status": "success",
+        "changed_fact": true,
+        "same_path_as_1979": true,
+        "same_batch_as_1979": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+# 隔离本地构建与运行临时目录，确保 ripgrep / glob / AI 工具仅检索 ZiAgent 产品文件
+/.tmp/
+**/target/
+**/build/
+**/.dart_tool/
+/.ziagent/
+/.cache/
+/.workbuddy-ai/
+/.zcode/
+/优质harness参考/
+/ZAent设计规划书与全局必读规范/

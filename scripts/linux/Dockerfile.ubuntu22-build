@@ -1,0 +1,45 @@
+# Reference build environment pinned to the Ubuntu 22.04 glibc baseline
+# (glibc 2.35). A binary built here runs on Ubuntu 22.04 and every newer
+# glibc system (24.04, 26.04, Debian 12+, Fedora 39+, ...).
+#
+# Build (from the repository root, source mounted read-only):
+#   docker build -f scripts/linux/Dockerfile.ubuntu22-build \
+#     --build-arg http_proxy --build-arg https_proxy -t ziagent-build:ubuntu22 scripts/linux
+#   docker run --rm --network host \
+#     -v "$PWD":/src:ro \
+#     -v "$HOME/.cache/ziagent-linux-target-2204":/build \
+#     -e CARGO_TARGET_DIR=/build -e http_proxy -e https_proxy \
+#     ziagent-build:ubuntu22
+# Then gate the artifact:
+#   scripts/linux/check-glibc-baseline.sh /path/to/ziagent-daemon 2.35
+#
+# The default supported route on a developer machine is the host-side
+# zigbuild flow in scripts/install-linux-daemon.sh (no container needed);
+# this Dockerfile is the reproducible reference for CI / clean machines
+# with registry access.
+FROM ubuntu:22.04
+
+ARG RUST_TOOLCHAIN=1.97.1
+# BuildKit predefined proxy args: pass --build-arg http_proxy=... when the
+# build host needs a proxy to reach apt / static.rust-lang.org.
+ARG http_proxy=""
+ARG https_proxy=""
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl build-essential pkg-config perl git \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --default-toolchain "${RUST_TOOLCHAIN}" --profile minimal \
+        --component rustfmt,clippy
+
+WORKDIR /src
+CMD ["cargo", "build", "--locked", "--release", "-p", "ziagent-server", "--bin", "ziagent-daemon"]

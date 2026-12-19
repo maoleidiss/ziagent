@@ -1,0 +1,170 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+  Build the one-click ZiAgent Desktop Setup executable (Windows), clean-check the payload, and
+  emit a portable ZIP plus a machine-readable manifest.
+
+.DESCRIPTION
+  1. Optionally builds the desktop app + daemon through scripts/install-ziagent.ps1.
+  2. Stages a strictly whitelisted payload (compiled app files, daemon binary, legal texts).
+  3. Runs a clean gate: rejects personal paths/usernames, model configuration or keys, request
+     data, session history, and stale backups; reports what matched before failing.
+  4. Compiles a small WinForms installer executable ("Setup.exe") with the payload appended as a
+     resource, plus a portable ZIP and manifest.
+
+  Default install path offered by Setup: %LOCALAPPDATA%\Programs\ZiAgent
+  Runtime user data lives in %USERPROFILE%\.ziagent and is never packaged or modified by Setup.
+
+.EXAMPLE
+  powershell -NoProfile -File scripts/package-setup.ps1 -SkipBuild
+  powershell -NoProfile -File scripts/package-setup.ps1
+#>
+param(
+    [switch]$SkipBuild,
+    [switch]$Online,
+    [string]$Version,
+    [string]$OutputDir
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+if ($projectRoot -notmatch '^[A-Za-z]:\\' -or $projectRoot -match '[^\x20-\x7E]') {
+    throw "Setup packaging requires an ASCII project path; got: $projectRoot"
+}
+
+if (-not $SkipBuild) {
+    $installScript = Join-Path $PSScriptRoot 'install-ziagent.ps1'
+    $installArgs = @('-Desktop', '-Serve', '-Relaunch')
+    if (-not $Online) { $installArgs += '-Offline' }
+    & powershell -NoProfile -File $installScript @installArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Desktop/daemon build failed; cannot package Setup' }
+}
+
+$pubspec = Get-Content -LiteralPath (Join-Path $projectRoot 'apps/desktop/pubspec.yaml') -Raw
+$m = [regex]::Match($pubspec, '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)')
+if (-not $m.Success) { throw 'Cannot read version from apps/desktop/pubspec.yaml' }
+$appVersion = if ($Version) { $Version } else { $m.Groups[1].Value }
+
+$releaseDir = Join-Path $projectRoot 'apps\desktop\build\windows\x64\runner\Release'
+$daemonExe = Join-Path $projectRoot 'target\release\ziagent-daemon.exe'
+$desktopExe = Join-Path $releaseDir 'ziagent_desktop.exe'
+foreach ($required in @($desktopExe, (Join-Path $releaseDir 'flutter_windows.dll'), $daemonExe)) {
+    if (-not (Test-Path -LiteralPath $required)) { throw "Missing release artifact: $required (build first or drop -SkipBuild)" }
+}
+$desktopInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($desktopExe)
+if ($desktopInfo.ProductName -cne 'ZiAgent Desktop') { throw 'Release desktop binary is missing ZiAgent branding' }
+
+$stageRoot = Join-Path $env:TEMP ('ziagent-setup-stage-' + [Guid]::NewGuid().ToString('N'))
+$payloadDir = Join-Path $stageRoot 'payload'
+[void][IO.Directory]::CreateDirectory($payloadDir)
+
+$blockedNames = @('config.json', '.env', '.env.*', 'provider_secrets.json', '*.key', '*.pem', '*.pfx',
+    '*.p12', '*.prev.exe', '*.bak', '*.old', '*.tmp', '*.log', '*.jsonl', 'session.json', 'active-desktop.json')
+$blockedPathParts = @('\.ziagent\', '/.ziagent/', '\sessions\', '/sessions/', '\logs\', '/logs/', '\blobs\', '/blobs/', '\instances\')
+function Test-BlockedPath([string]$rel) {
+    $leaf = Split-Path -Leaf $rel
+    foreach ($pat in $blockedNames) { if ($leaf -like $pat) { return $true } }
+    foreach ($part in $blockedPathParts) { if ($rel.Contains($part)) { return $true } }
+    return $false
+}
+
+$copied = New-Object System.Collections.Generic.List[object]
+Get-ChildItem -LiteralPath $releaseDir -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($releaseDir.Length + 1)
+    if (Test-BlockedPath $rel) { Write-Host "Setup payload skipped blocked artifact: $rel"; return }
+    $dest = Join-Path $payloadDir $rel
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+    Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+    $copied.Add([pscustomobject]@{ path = $rel; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() })
+}
+if (Test-BlockedPath 'ziagent-daemon.exe') { throw 'Daemon artifact unexpectedly matches the blocklist' }
+Copy-Item -LiteralPath $daemonExe -Destination (Join-Path $payloadDir 'ziagent-daemon.exe') -Force
+$copied.Add([pscustomobject]@{ path = 'ziagent-daemon.exe'; sha256 = (Get-FileHash -LiteralPath (Join-Path $payloadDir 'ziagent-daemon.exe') -Algorithm SHA256).Hash.ToLowerInvariant() })
+foreach ($legal in @('LICENSE.md', 'THIRD_PARTY_NOTICES.md')) {
+    $src = Join-Path $projectRoot $legal
+    if (Test-Path -LiteralPath $src) {
+        Copy-Item -LiteralPath $src -Destination (Join-Path $payloadDir $legal) -Force
+        $copied.Add([pscustomobject]@{ path = $legal; sha256 = (Get-FileHash -LiteralPath (Join-Path $payloadDir $legal) -Algorithm SHA256).Hash.ToLowerInvariant() })
+    }
+}
+
+# Clean gate: only file-level exclusions and actual personal markers in binaries.
+# (Literal filenames such as 'provider_secrets.json' appear in ordinary application strings;
+# the file whitelist above already guarantees no such file can be packaged.)
+$problems = New-Object System.Collections.Generic.List[string]
+$personal = @($env:USERNAME, $env:USERPROFILE, $env:COMPUTERNAME) | Where-Object { $_ -and $_.Length -gt 2 } | Select-Object -Unique
+$scanExtensions = @('.exe', '.dll', '.so', '.dat', '.bin', '.json')
+foreach ($entry in $copied) {
+    if (Test-BlockedPath $entry.path) { $problems.Add("blocked artifact: $($entry.path)"); continue }
+    $full = Join-Path $payloadDir $entry.path
+    if ($scanExtensions -contains ([IO.Path]::GetExtension($entry.path).ToLowerInvariant())) {
+        $bytes = [IO.File]::ReadAllBytes($full)
+        $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+        $uni = [Text.Encoding]::Unicode.GetString($bytes)
+        foreach ($p in $personal) {
+            if ($ascii.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $uni.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $problems.Add("personal marker '$p' in $($entry.path)")
+            }
+        }
+    }
+}
+if ($problems.Count -gt 0) {
+    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    throw ("Setup payload failed clean check (release binaries contain build-machine markers):`n  " + ($problems -join "`n  "))
+}
+if (-not ($copied.path -contains 'ziagent_desktop.exe')) { throw 'Payload is missing ziagent_desktop.exe' }
+
+$manifest = [ordered]@{
+    name = 'ZiAgent Desktop'
+    version = $appVersion
+    built_at = (Get-Date).ToString('o')
+    files = @($copied | Sort-Object path)
+} | ConvertTo-Json -Depth 5
+[IO.File]::WriteAllText((Join-Path $stageRoot 'payload-manifest.json'), $manifest, [Text.UTF8Encoding]::new($false))
+Write-Host "Payload clean: $($copied.Count) files"
+
+if (-not $OutputDir) { $OutputDir = Join-Path $projectRoot 'artifacts\setup' }
+[void][IO.Directory]::CreateDirectory($OutputDir)
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath = Join-Path $OutputDir ("ZiAgent-" + $appVersion + "-windows-x64-portable.zip")
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+[IO.Compression.ZipFile]::CreateFromDirectory($payloadDir, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+
+$appId = 'ZiAgent.Desktop.{8E3C4E4E-6C2B-4B6A-9A5D-2E3C1D2F4A11}'
+$defaultDir = '%LOCALAPPDATA%\Programs\ZiAgent'
+$csPath = Join-Path $PSScriptRoot 'setup\Setup.cs'
+if (-not (Test-Path -LiteralPath $csPath)) { throw "Setup source not found: $csPath" }
+$cs = [IO.File]::ReadAllText($csPath, [Text.UTF8Encoding]::new($false))
+$cs = $cs.Replace('__VERSION__', $appVersion).Replace('__APPID__', $appId).Replace('__DEFAULTDIR__', $defaultDir.Replace('\', '\\'))
+
+$stubDir = Join-Path $stageRoot 'stub'
+[void][IO.Directory]::CreateDirectory($stubDir)
+$stagedCs = Join-Path $stubDir 'Setup.cs'
+[IO.File]::WriteAllText($stagedCs, $cs, [Text.UTF8Encoding]::new($false))
+$stubZip = Join-Path $stubDir 'payload.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($payloadDir, $stubZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+$stubExe = Join-Path $stubDir 'stub.exe'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc)) { throw "C# compiler not found: $csc" }
+$cscArgs = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output',
+    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
+    "/out:$stubExe", "/resource:$stubZip,ZiAgentPayload.zip", $stagedCs)
+& $csc @cscArgs
+if ($LASTEXITCODE -ne 0) { throw 'Installer stub compilation failed' }
+
+$setupPath = Join-Path $OutputDir ("ZiAgent-Setup-" + $appVersion + ".exe")
+if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
+[IO.File]::Copy($stubExe, $setupPath, $true)
+Copy-Item -LiteralPath (Join-Path $stageRoot 'payload-manifest.json') -Destination (Join-Path $OutputDir 'payload-manifest.json') -Force
+Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+[pscustomobject]@{
+    version = $appVersion
+    setup = $setupPath
+    setup_sha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    portable_zip = $zipPath
+    portable_sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    manifest = (Join-Path $OutputDir 'payload-manifest.json')
+    files = $copied.Count
+}

@@ -1,0 +1,56 @@
+# 构建、依赖与开发缓存。
+**/target/
+**/node_modules/
+**/__pycache__/
+**/.dart_tool/
+**/.pub-cache/
+**/.pub/
+/packages/*/build/
+*.pyc
+*.pyo
+/.cache/
+/.tmp/
+/artifacts/
+/outputs/
+
+# 本地密钥及环境配置；示例文件可以提交。
+.env
+.env.*
+!.env.example
+!.env.sample
+*.key
+*.pfx
+*.p12
+*.jks
+*.keystore
+key.properties
+/secrets/
+
+# 未来运行数据与代理补丁暂存；不忽略可纳管的 Profile/配置正文。
+/.ziagent/
+# 旧运行目录只作迁移输入，仍不能进入源码提交。
+/.zagent/
+# 外部 AI 工具本地目录（随仓库分发，避免换克隆时冒未跟踪文件）；个人参考库仍只放 .git/info/exclude。
+/.workbuddy-ai/
+/.zcode/
+*.log
+
+# 编辑器/操作系统临时文件。
+*.swp
+*.swo
+*~
+*.bak
+*.orig
+*.rej
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# 本地整站目录与生成图谱（按需由脚本生成，不入库）
+/website/
+# WSL 后端发行包产物（按需下达分发，不入库；见 scripts/build-wsl-backend.ps1）
+/dist/wsl-backend/
+/docs/generated/repo-atlas.json
+/docs/generated/PROTOCOL-CONTRACT.json
+/docs/generated/atlas.html

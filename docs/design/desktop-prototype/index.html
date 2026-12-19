@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZiAgent · Windows 工作台</title>
+  <link rel="icon" href="ziagent-app.png">
+  <link rel="stylesheet" href="shadcn-tokens.css">
+  <link rel="stylesheet" href="workbench.css">
+  <link rel="stylesheet" href="model-picker.css">
+  <script src="trace-preview.js" defer></script>
+  <script src="desktop-shell.js" defer></script>
+  <script src="model-picker.js" defer></script>
+  <script src="workbench.js" defer></script>
+</head>
+<body>
+  <div class="app" id="app" data-platform="windows">
+    <header class="topbar">
+      <button class="icon-button" id="toggle-sidebar" title="显示或收起会话栏" aria-label="显示或收起会话栏" aria-controls="sidebar" aria-expanded="true"><i data-icon="sidebar"></i></button>
+      <img class="collapsed-brand" data-brand-image src="ziagent-app.png" alt="ZiAgent" width="23" height="23">
+      <button class="icon-button collapsed-settings" type="button" data-settings aria-label="设置" title="设置"><i data-icon="settings"></i></button>
+      <div class="window-tabs" id="window-tabs" role="tablist" aria-label="打开的会话"></div>
+      <div class="top-actions">
+        <button class="icon-button" id="close-settings" hidden title="返回会话" aria-label="返回会话"><i data-icon="close"></i></button>
+        <button class="icon-button" id="toggle-preview" title="显示或收起预览 · Ctrl+Shift+P" aria-label="显示或收起预览" aria-controls="preview" aria-expanded="true"><i data-icon="panel"></i></button>
+      </div>
+      <div class="caption caption-windows" role="group" aria-label="Windows 窗口控件">
+        <button type="button" data-window-action="minimize" title="最小化" aria-label="最小化"><i data-icon="minus"></i></button>
+        <button type="button" data-window-action="maximize" title="最大化" aria-label="最大化"><i data-icon="maximize"></i></button>
+        <button type="button" data-window-action="close" title="关闭" aria-label="关闭窗口"><i data-icon="close"></i></button>
+      </div>
+    </header>
+    <div class="caption caption-mac" role="group" aria-label="macOS 窗口控件">
+      <button type="button" data-window-action="close" title="关闭" aria-label="关闭窗口"><i data-icon="close"></i></button>
+      <button type="button" data-window-action="minimize" title="最小化" aria-label="最小化"><i data-icon="minus"></i></button>
+      <button type="button" data-window-action="maximize" title="进入全屏" aria-label="进入全屏"><i data-icon="expand"></i></button>
+    </div>
+    <aside class="sidebar" id="sidebar" aria-label="会话栏">
+      <div class="brand-row">
+        <div class="wordmark"><span class="brand-motion"><img class="mark" data-brand-image src="ziagent-app.png" alt="" width="27" height="27"></span><span>ZiAgent</span></div>
+        <button class="icon-button narrow-collapse" id="narrow-collapse" type="button" aria-label="收起会话栏"><i data-icon="sidebar"></i></button>
+      </div>
+      <div class="sidebar-heading">
+        <h2>会话</h2>
+        <button class="icon-button" id="search-button" title="搜索会话" aria-label="搜索会话" aria-controls="session-search" aria-expanded="false"><i data-icon="search"></i></button>
+        <button class="icon-button" id="new-session" title="新建对话" aria-label="新建对话"><i data-icon="plus"></i></button>
+        <button class="icon-button settings-link" type="button" data-settings title="设置" aria-label="设置" aria-pressed="false"><i data-icon="settings"></i></button>
+      </div>
+      <label class="session-search" id="session-search" hidden><i data-icon="search"></i><input id="session-query" placeholder="搜索会话…" aria-label="搜索会话名称" type="search"></label>
+      <nav class="session-list" id="session-list" aria-label="会话列表"></nav>
+      <p class="no-results" id="no-results" hidden>没有匹配的会话</p>
+    </aside>
+    <div class="divider sidebar-divider" id="sidebar-divider" role="separator" aria-label="会话栏宽度" aria-orientation="vertical" aria-controls="sidebar" tabindex="0"></div>
+    <main class="conversation" id="conversation" aria-labelledby="thread-title">
+      <div class="thread-scroll" id="thread-scroll">
+        <div class="thread">
+          <header class="thread-heading">
+            <h1 id="thread-title">桌面工作台评审</h1>
+            <div class="thread-meta"><span class="dot"></span><span id="thread-status">已完成</span><span class="meta-divider"></span><time>11 月 22 日</time></div>
+          </header>
+          <div id="thread-content">
+            <div class="human"><p>先做一个能点的桌面工作台。把对话和产物放在一起，我想边聊边查看文档、网页和终端结果。</p></div>
+            <section class="response" aria-label="ZiAgent 回复" data-od-id="agent-response">
+              <div class="speaker"><span class="mini-mark"><img data-brand-image src="ziagent-app.png" alt="" width="20" height="20"></span><strong>ZiAgent</strong><time>14:28</time></div>
+              <div class="trace-host" data-activity="research"></div>
+              <p>工作台改版已准备好。可以在上方同时保留多个会话，右边的预览会随当前会话切换。</p>
+              <div class="artifact-heading"><h2>产物</h2></div>
+              <div class="artifact-list">
+                <button class="artifact" data-preview="office"><span class="file-icon blue"><i data-icon="doc"></i></span><span><strong>桌面工作台设计</strong><small>DOCX · 第 2 版</small></span><i data-icon="up-right"></i></button>
+                <button class="artifact" data-preview="text"><span class="file-icon amber"><i data-icon="code"></i></span><span><strong>预览服务边界</strong><small>TXT · 设计笔记</small></span><i data-icon="up-right"></i></button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+      <footer class="composer-wrap">
+        <form class="composer" id="composer">
+          <div class="attachment-list" id="attachments" aria-label="已添加附件" hidden></div>
+          <label class="sr-only" for="message">说出你的愿望</label>
+          <textarea id="message" rows="1" placeholder="说出你的愿望…"></textarea>
+          <div class="composer-actions">
+            <details class="compose-add" id="compose-add">
+              <summary title="添加上下文" aria-label="添加上下文"><i data-icon="plus"></i></summary>
+              <div class="flyout compose-flyout">
+                <button class="menu-row" type="button" id="attach-file"><i data-icon="clip"></i> 添加文件</button>
+                <button class="menu-row" type="button" id="attach-preview"><i data-icon="panel"></i> 引用当前预览</button>
+              </div>
+            </details>
+            <input id="file-picker" type="file" multiple hidden>
+            <div class="composer-end">
+              <details class="model-picker" id="composer-model">
+                <summary aria-label="模型与思考程度"><span id="model-trigger-name">选择模型</span><span class="model-trigger-level" id="model-trigger-level"></span><i data-icon="down"></i></summary>
+                <div class="model-card" aria-label="模型与思考程度">
+                  <div id="model-effort-view">
+                    <div class="model-card-head">
+                      <i data-icon="spark"></i>
+                      <strong id="effort-caption">继承</strong>
+                      <button class="icon-button" id="reset-effort" type="button" title="恢复继承" aria-label="恢复继承"><i data-icon="refresh"></i></button>
+                    </div>
+                    <button class="model-name-button" id="choose-model" type="button"><span id="model-card-name">选择模型</span><i data-icon="right"></i></button>
+                    <div class="effort-control" id="effort-control">
+                      <div class="effort-track" id="effort-track" aria-hidden="true"><div class="effort-fill"></div><div class="effort-ticks" id="effort-ticks"></div></div>
+                      <input id="effort-slider" type="range" min="0" max="1" step="1" value="0" aria-label="思考程度">
+                    </div>
+                    <div class="effort-scale" id="effort-scale" aria-hidden="true"></div>
+                  </div>
+                  <div id="model-list-view" hidden>
+                    <div class="model-list-head"><button class="icon-button" id="model-back" type="button" aria-label="返回思考程度"><i data-icon="left"></i></button><strong>选择模型</strong></div>
+                    <div class="model-choices" id="model-choices" aria-label="可用模型"></div>
+                  </div>
+                  <p class="model-status" id="model-status" role="status"></p>
+                </div>
+              </details>
+              <button class="send" type="submit" title="发送 · Enter" aria-label="发送演示消息" disabled><i data-icon="arrow-up"></i></button>
+            </div>
+          </div>
+        </form>
+      </footer>
+    </main>
+    <aside class="preview" id="preview" aria-labelledby="preview-heading">
+      <div class="divider" id="divider" role="separator" aria-label="预览面板宽度" aria-orientation="vertical" tabindex="0"></div>
+      <header class="preview-header">
+        <h2 class="sr-only" id="preview-heading">资源预览</h2>
+        <details class="resource-picker" id="resource-picker">
+          <summary id="preview-resource" aria-label="切换资源与预览选项" title="切换资源与预览选项"></summary>
+          <div class="flyout resource-menu">
+            <div class="menu-section" id="resource-types" aria-label="资源类型">
+              <button class="menu-row" type="button" id="tab-browser" data-tab="browser"><i data-icon="globe"></i> 浏览器</button>
+              <button class="menu-row" type="button" id="tab-office" data-tab="office"><i data-icon="doc"></i> Office</button>
+              <button class="menu-row" type="button" id="tab-image" data-tab="image"><i data-icon="image"></i> 图片</button>
+              <button class="menu-row" type="button" id="tab-terminal" data-tab="terminal"><i data-icon="terminal"></i> 终端</button>
+              <button class="menu-row" type="button" id="tab-text" data-tab="text"><i data-icon="code"></i> 文本</button>
+            </div>
+            <div class="menu-section" id="resource-options"></div>
+          </div>
+        </details>
+        <div class="preview-actions">
+          <button class="icon-button" id="expand-preview" title="展开预览" aria-label="展开预览" aria-pressed="false"><i data-icon="expand"></i></button>
+          <button class="icon-button" id="close-preview" title="收起预览" aria-label="收起预览"><i data-icon="close"></i></button>
+        </div>
+      </header>
+      <div class="preview-content" id="preview-content" tabindex="0" aria-label="资源内容"></div>
+    </aside>
+    <section class="settings-view" id="settings" aria-labelledby="settings-heading" data-od-id="settings" hidden>
+      <header class="settings-title"><h1 id="settings-heading" tabindex="-1">设置</h1></header>
+      <div class="settings-group">
+        <h2>工作台</h2>
+        <label class="setting-row"><span><strong>界面外观</strong><small>更改工作台和资源区的配色</small></span>
+          <select id="theme-select"><option value="light">浅色</option><option value="dark">深色</option><option value="system">跟随系统</option></select>
+        </label>
+        <label class="setting-row"><span><strong>发送快捷键</strong><small>Shift+Enter 换行</small></span>
+          <select id="send-select"><option value="enter">Enter</option><option value="modifier">Ctrl / ⌘ + Enter</option></select>
+        </label>
+      </div>
+      <div class="settings-group">
+        <h2>ZiAgent 标志</h2>
+        <div class="brand-options" role="group" aria-label="ZiAgent 标志样式">
+          <button class="brand-option" type="button" data-brand="classic" aria-pressed="true">
+            <span class="brand-swatch brand-motion"><img src="ziagent-app.png" alt="" width="54" height="54"></span>
+            <strong>内置 C2</strong><small>默认应用图标</small>
+          </button>
+          <button class="brand-option" type="button" data-brand="warm" aria-pressed="false">
+            <span class="brand-swatch brand-motion"><img src="ziagent-mark.svg" alt="" width="54" height="54"></span>
+            <strong>暖橙折线</strong><small>杏橙 · 深炭棕</small>
+          </button>
+          <button class="brand-option" type="button" data-brand="prism" aria-pressed="false">
+            <span class="brand-swatch prism brand-motion"><img src="ziagent-prism.svg" alt="" width="54" height="54"></span>
+            <strong>炫彩渲染</strong><small>珊瑚橙 → 丁香紫</small>
+          </button>
+          <button class="brand-option" type="button" data-brand="mono" aria-pressed="false">
+            <span class="brand-swatch mono brand-motion"><img src="ziagent-mono.svg" alt="" width="54" height="54"></span>
+            <strong>单色</strong><small>石墨 · 雾白</small>
+          </button>
+        </div>
+        <p class="brand-caption">折线构成 Z，右上的四角星是识别记号。选择一种样式即可在会话栏和消息署名中预览。</p>
+      </div>
+    </section>
+    <div class="toast" id="toast" role="status" hidden></div>
+  </div>
+  <div class="window-placeholder" id="window-placeholder" hidden>
+    <img data-brand-image src="ziagent-app.png" alt="" width="48" height="48">
+    <p id="window-state">窗口已最小化</p>
+    <button type="button" id="restore-window">恢复窗口</button>
+  </div>
+</body>
+</html>

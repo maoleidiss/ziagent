@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ZiAgent 炫彩折线 Z">
+  <defs>
+    <radialGradient id="tile" cx=".65" cy=".22" r=".85">
+      <stop stop-color="#4e324b"/>
+      <stop offset="1" stop-color="#1d1725"/>
+    </radialGradient>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#ffe0ac"/>
+      <stop offset=".31" stop-color="#ff9f77"/>
+      <stop offset=".64" stop-color="#ef91c0"/>
+      <stop offset="1" stop-color="#b8a1ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#tile)" stroke="#785275"/>
+  <path d="M17 18h27l-7 8H17zm20 8h7L26 45l-11 1zm-11 19h21v7H15v-6z" fill="url(#ribbon)"/>
+  <path d="M37 26h7L26 45l-11 1z" fill="#632660" fill-opacity=".31"/>
+  <path d="M50 10l1.55 4.45L56 16l-4.45 1.55L50 22l-1.55-4.45L44 16l4.45-1.55z" fill="#fff0d9"/>
+</svg>

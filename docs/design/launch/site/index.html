@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="ZiAgent 是面向长任务的本地智能体工作台。说出你的愿望，从目标、执行到验收。">
+<meta name="theme-color" content="#f8f1e8">
+<title>ZiAgent — 说出你的愿望</title>
+<link rel="icon" href="assets/mark.svg">
+<link rel="stylesheet" href="site.css">
+<script src="assets/event-log.js" defer></script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">跳到内容</a>
+<header class="topbar">
+  <a class="brand" href="#top" aria-label="ZiAgent 首页"><img src="assets/mark.svg" alt="">ZiAgent</a>
+  <nav aria-label="主导航"><a href="#workbench">工作台</a><a href="#core">Core</a><a href="#personal">个人智能</a></nav>
+  <a href="#get" class="nav-cta">开始使用 <span aria-hidden="true">↗</span></a>
+</header>
+<main id="main">
+<section class="hero" id="top">
+  <div class="hero-copy">
+    <div class="eyebrow"><i></i> 面向未来的许愿式 Agent</div>
+    <h1>说出你的<span>愿望。</span></h1>
+    <p>把你想做成的事交给 ZiAgent。<br>从一句话开始，跑到一个可以验收的结果。</p>
+    <div class="actions">
+      <a class="button primary" href="#workbench">看它实际运行 <span aria-hidden="true">↘</span></a>
+      <button class="button ghost" data-film><span aria-hidden="true">▶</span> 播放宣传片</button>
+    </div>
+  </div>
+  <div class="hero-mark" aria-hidden="true">Z<span>✦</span></div>
+  <a class="hero-shot" href="#workbench" aria-label="查看 ZiAgent 工作台的任务演示"><img src="assets/desktop-idle.webp" alt="ZiAgent 原生工作台启动画面，中央为 ZIAGENT 字标与说出你的愿望输入框" width="1548" height="948" fetchpriority="high"></a>
+  <div class="hero-under"><span>ZiAgent 原生桌面工作台 · Windows 实机</span><span>WINDOWS / MACOS <b>＋</b> ANDROID 伴生端</span></div>
+</section>
+<section class="scene" id="workbench">
+  <div class="section-head">
+    <div class="eyebrow"><i></i> 愿望到交付</div>
+    <h2>一句话开工。<br>每一步<span>有迹可循。</span></h2>
+    <p>交代结果和验收条件，ZiAgent 自己读资料、调用工具、写出产物。用 Goal 模式持续推进，走不通时还能换一条路。</p>
+  </div>
+  <div class="demo">
+    <div class="demo-top"><span class="live-dot"></span> ZiAgent Desktop <span class="demo-note">实机录制 · 本地固定模型响应</span></div>
+    <div class="demo-tabs" role="tablist" aria-label="任务进度">
+      <button id="tab-wish" role="tab" aria-controls="demo-panel" aria-selected="true" data-shot="wish">01 <b>说出愿望</b></button>
+      <button id="tab-tools" role="tab" aria-controls="demo-panel" aria-selected="false" tabindex="-1" data-shot="tools">02 <b>执行工具</b></button>
+      <button id="tab-result" role="tab" aria-controls="demo-panel" aria-selected="false" tabindex="-1" data-shot="result">03 <b>查看交付</b></button>
+    </div>
+    <figure id="demo-panel" role="tabpanel" aria-labelledby="tab-wish" tabindex="0">
+      <img id="demo-image" src="assets/desktop-wish.webp" width="1548" height="948" loading="lazy" alt="在 ZiAgent 工作台里输入发布清单任务">
+      <figcaption id="demo-caption">给一个目标：读发布笔记，把验收标准写成清单。</figcaption>
+    </figure>
+  </div>
+</section>
+<section id="core" class="core">
+  <div class="core-head">
+    <div class="eyebrow"><i></i> ZIAGENT CORE</div>
+    <h2>任务可以很大。<br><span>底座应该很轻。</span></h2>
+    <p>一个纯异步 Rust 运行时，一套执行、日志和恢复机制。让任务跑得久、看得清、接得回来。</p>
+  </div>
+  <div class="stat-row" aria-label="ZiAgent 源码结构">
+    <div><strong>1</strong><small>异步 Rust 运行时</small></div>
+    <div><strong>9</strong><small>常驻原生工具</small></div>
+    <div><strong>4</strong><small>模型协议 · 自选模型</small></div>
+    <div><strong>24<em>万行</em></strong><small>24 万行预算 · 当前约 23.4 万行</small></div>
+  </div>
+  <div class="core-grid">
+    <article><h3>该记住的留下，<br>该腾出的就放手。</h3><p>四层上下文压缩。冷内容移出热内存，需要时再读回。缓存有上限，闲置会话和子进程有回收路径。</p><span class="mono">COMPACT / OFFLOAD / REHYDRATE</span></article>
+    <article><h3>有并发，也有顺序。</h3><p>按依赖调度工具，能并行的并行。同一文件的读写遵循因果顺序，脚本编排和原生调用共用执行链。</p><span class="mono">ASYNC RUST / NATIVE + PTC</span></article>
+    <article class="log"><h3>每一步，都有记录。</h3><p>JSONL 事件日志配合增量索引。大产物按内容寻址落盘，运行轨迹可回看，会话可恢复。</p><div class="log-header"><span>session.jsonl</span><span>本次演示 · 精简字段</span></div><pre id="event-log" tabindex="0" aria-label="真实事件日志摘录"></pre></article>
+  </div>
+  <details class="bench"><summary>本机实测 · 守护进程私有内存 62.2 MiB</summary><p>Windows 独立发行构建，运行一次读写任务后空闲，连续 5 次采样的中位数。此读数仅统计 Rust 守护进程，单独测试用的模型服务和 Flutter 界面各自独立运行。</p></details>
+  <p class="core-foot"><b>999 轮 / 7 天</b><span>长会话与守护进程的可靠性设计目标</span></p>
+</section>
+<section id="personal" class="personal">
+  <div class="portrait"><img src="assets/companion.webp" width="780" height="900" alt="ZiAgent 内置 Bot 肖像" loading="lazy"></div>
+  <div class="personal-copy">
+    <div class="eyebrow"><i></i> 个人智能</div>
+    <h2>用得越久，<br><span>越有你的做事方式。</span></h2>
+    <p>给不同 Bot 配置自己的角色、技能和记忆。让它们带着积累接手下一件事，也能分工协作。</p>
+    <dl>
+      <dt>Bot 有自己的积累</dt><dd>跨会话找回项目经验与偏好。记忆带版本，也可以撤销。</dd>
+      <dt>把卡住的地方变成改进</dt><dd>AutoDream 从执行摩擦中归纳改进草案，经过微基准评估，再决定是否采纳。</dd>
+      <dt>离开电脑，进度还在手上</dt><dd>Android 伴生端连接桌面守护进程，通过 iroh QUIC 端到端加密，查看任务进展或继续对话。</dd>
+    </dl>
+  </div>
+</section>
+<section class="get" id="get">
+  <div><div class="eyebrow"><i></i> 从你想做成的事开始</div><h2>下一个愿望，<br><span>是什么？</span></h2></div>
+  <div class="get-details">
+    <h3>在电脑上启动 ZiAgent</h3><p>Windows / macOS 原生桌面工作台。选择你自己的模型服务，打开项目目录，就可以开始。</p>
+    <details><summary>从源码安装 <span aria-hidden="true">↗</span></summary><p>在 ZiAgent 仓库根目录运行 Windows 安装脚本。</p><code>powershell -NoProfile -File scripts/install-ziagent.ps1 -Desktop -Offline -Serve -Relaunch</code><button type="button" class="copy">复制命令</button><span class="copy-status" role="status"></span></details>
+  </div>
+</section>
+</main>
+<footer><a href="#top" class="brand"><img src="assets/mark.svg" alt="">ZiAgent</a><span>本地优先 · 中文首发</span><a href="#top">回到顶部 ↑</a></footer>
+<dialog id="film"><div class="movie-top"><strong>ZiAgent 品牌宣传片</strong><form method="dialog"><button aria-label="关闭宣传片">×</button></form></div><video controls playsinline preload="none" poster="assets/film-poster.webp" src="launch.mp4"></video><p id="movie-status" hidden>视频文件暂不可用。</p></dialog>
+</body>
+</html>

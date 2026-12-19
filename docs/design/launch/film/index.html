@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZiAgent 品牌宣传片 · 说出你的愿望</title>
+<link rel="icon" href="assets/mark.svg">
+<link rel="preload" as="image" href="assets/core.webp">
+<link rel="stylesheet" href="film.css">
+<script src="assets/event-log.js" defer></script>
+<script src="film.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="preview-header"><img src="assets/mark.svg" alt=""><h1>ZiAgent 品牌宣传片</h1><a href="ZiAgent-Launch.mp4" download>下载成片 ↓</a></header>
+  <div class="viewport">
+    <div id="stage" aria-label="ZiAgent 宣传片画面">
+      <section class="frame intro" data-start="0" data-end="4.5" aria-label="说出你的愿望">
+        <div class="z-macro" aria-hidden="true">Z<sup>✦</sup></div>
+        <div class="center"><img class="identity" src="assets/mark.svg" alt=""><h2>说出你的<span>愿望。</span></h2><p>ZiAgent · 面向未来的许愿式 Agent</p></div>
+      </section>
+      <section class="frame run" data-start="4.5" data-end="14" aria-label="真实运行">
+        <div class="film-text"><p class="eyebrow">ZIAGENT DESKTOP</p><h2>一句话开工。<br><span>跑到有结果。</span></h2></div>
+        <figure class="capture">
+          <img src="assets/desktop-wish.webp" alt="ZiAgent 工作台输入目标">
+          <img src="assets/desktop-tools.webp" alt="ZiAgent 实际调用文件工具">
+          <img src="assets/desktop-result.webp" alt="ZiAgent 实际写出文件并返回结果">
+        </figure>
+        <div class="run-footer"><span>Windows 实机 · 本地固定模型响应</span><strong id="run-step">输入愿望</strong></div>
+      </section>
+      <section class="frame engine" data-start="14" data-end="21" aria-label="ZiAgent Core">
+        <div class="macro"><img src="assets/core.webp" alt=""></div>
+        <div class="film-text"><p class="eyebrow">ZIAGENT CORE</p><h2>任务可以很大。<br><span>底座应该很轻。</span></h2></div>
+        <div class="engine-facts"><div><strong>1</strong>异步 Rust 运行时</div><div><strong>9</strong>常驻原生工具</div><div><strong>4</strong>模型协议</div><div><strong>24<small>万行</small></strong>生产源码预算</div></div>
+      </section>
+      <section class="frame memory" data-start="21" data-end="28" aria-label="长任务和事件日志">
+        <div class="film-text"><p class="eyebrow">LONG-RUNNING AGENTS</p><h2>跑得长。<br><span>接得回来。</span></h2><p class="sub">四层上下文压缩 / 冷换出与按需恢复</p></div>
+        <div class="trace">
+          <div class="trace-top"><span>session.jsonl</span><span>本次实机演示 · 精简字段</span></div>
+          <pre id="film-log"></pre>
+          <div class="trace-flow"><span>事件记录</span><span>增量索引</span><span>会话恢复</span></div>
+        </div>
+        <div class="run-footer"><strong>999 轮 / 7 天</strong><span>长会话与守护进程的可靠性设计目标</span></div>
+      </section>
+      <section class="frame companion" data-start="28" data-end="35" aria-label="Bot 与个人智能">
+        <img src="assets/companion.webp" class="portrait" alt="ZiAgent 内置 Bot 肖像">
+        <div class="film-text"><p class="eyebrow">个人智能</p><h2>用得越久，<br><span>越懂你的做法。</span></h2><p class="sub">Bot 角色、技能与记忆<br>从执行摩擦到可评估的改进草案</p></div>
+      </section>
+      <section class="frame end" data-start="35" data-end="43" aria-label="ZiAgent">
+        <div class="center"><img class="identity" src="assets/mark.svg" alt=""><div class="wordmark">ZIAGENT</div><h2>下一个愿望，是什么？</h2><p>Windows / macOS 原生工作台 · Android 伴生端</p></div>
+      </section>
+    </div>
+  </div>
+  <div class="controls"><button id="play" type="button">播放</button><input id="timeline" type="range" min="0" max="43" step=".01" value="0" aria-label="播放进度"><output id="timestamp">00:00 / 00:43</output></div>
+  <p class="note">16:9 · 无人声 · 可拖动时间轴预览分镜，导出的 MP4 含原创器乐配乐。</p>
+</main>
+</body>
+</html>

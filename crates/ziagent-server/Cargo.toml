@@ -1,0 +1,80 @@
+[package]
+name = "ziagent-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["serve"]
+serve = [
+  "dep:axum",
+  "dep:base64",
+  "dep:digest",
+  "dep:futures",
+  "dep:flate2",
+  "dep:md-5",
+  "dep:sha1",
+  "dep:iroh",
+  "dep:portable-pty",
+  "dep:reqwest",
+  "dep:tokio-tungstenite",
+  "dep:tower-service",
+  "dep:url",
+  "dep:windows-sys",
+  "dep:ziagent-iroh-wire",
+  "dep:ziagent-tools",
+  "tokio/net",
+  "tokio/io-std",
+  "tokio/io-util",
+  "tokio/signal",
+]
+
+[[bin]]
+name = "ziagent-daemon"
+path = "src/bin/ziagent_daemon.rs"
+required-features = ["serve"]
+
+[[bin]]
+name = "ziagent-opencode"
+path = "src/bin/ziagent_opencode.rs"
+
+[dependencies]
+axum = { version = "=0.8.9", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
+async-channel.workspace = true
+base64 = { workspace = true, optional = true }
+digest = { version = "0.10.7", optional = true }
+futures = { workspace = true, optional = true }
+flate2 = { version = "1.1", optional = true }
+md-5 = { version = "0.10.6", optional = true }
+sha1 = { version = "0.10.7", optional = true }
+iroh = { workspace = true, optional = true }
+portable-pty = { version = "=0.9.0", optional = true }
+mimalloc.workspace = true
+reqwest = { workspace = true, optional = true }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.29.0", optional = true, default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+tower-service = { version = "0.3", optional = true }
+url = { workspace = true, optional = true }
+uuid = { workspace = true, features = ["v4"] }
+ziagent-core = { path = "../ziagent-core" }
+ziagent-harness = { path = "../ziagent-harness" }
+ziagent-iroh-wire = { path = "../ziagent-iroh-wire", optional = true }
+ziagent-provider = { path = "../ziagent-provider" }
+ziagent-tools = { path = "../ziagent-tools", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[dev-dependencies]
+ziagent-mobile-net = { path = "../ziagent-mobile-net" }

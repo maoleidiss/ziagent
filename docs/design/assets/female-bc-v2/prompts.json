@@ -1,0 +1,22 @@
+{
+  "task": "TASK-013",
+  "status": "B/C style approved as direction; head revisions awaiting feedback; not enabled in CLI",
+  "tool": "built-in image_gen, reference-image edit",
+  "sharedEditPrompt": "EDIT the supplied reference image. This is a precision revision, not a new design direction.\nThe user specifically LOVES the visual drawing style of the LARGE COLORED ANIME WOMAN ON THE LEFT of this reference and rejects monochrome silhouettes. Use ONLY that left large portrait as the identity/style source. Do not use the small single-color logo or the ASCII swatch as the rendering style.\nKEEP: the same female character's recognizable facial identity, the same beautiful soft editorial anime illustration, warm orange-copper hair with broad cel shadows, ivory skin, detailed warm brown eyes, thin warm-brown ink lines, natural understated expression. Keep full colors and colored facial shading. The result must still look like the same artist painted the original left portrait.\nCHANGE ONLY:\n1. Composition into ONE standalone HEAD-ONLY logo portrait, square 1:1 canvas. Remove ALL SHOULDERS, CLOTHES, TORSO, long exposed NECK, label text, alternate examples, ASCII panels, all typography. Show just head, hair immediately around the head, and a very tiny 1cm suggestion of neck under the chin if needed. Head is fully inside frame with about 8 percent margin. Face is large and clearly visible, a higher proportion of the logo than the hair.\n2. Make her look slightly YOUNGER, an ADULT around 20–22: soften the jaw only slightly, soften the eyelid weight, brighten the attentive gaze. Keep the original gentle, composed feminine character. No childlike face, no chibi, no caricature, no oversized doll eyes.\n3. Reduce excessive hair volume at crown and sides by about 20 percent, retaining the reference hair identity. Eliminate any large hair accessory; no new ornaments. Keep hair close to the natural head shape. Do not turn long feminine hair into an angular bob.\nBackground stays the same clean warm ivory paper tone as the reference, no texture embellishment or surrounding shape. This is the logo image itself, not a brand presentation board.\nDo NOT turn it into a flat vector, solid single-color mark, line-only stencil, negative-space silhouette, icon cutout, pixel art, 3D render or orange blob. Do not add a circular avatar border. Do not make a different character. Fine colored anime portrait identity is the entire point.",
+  "revisions": [
+    {
+      "code": "B2",
+      "name": "澄",
+      "file": "b2-cheng.png",
+      "reference": "docs\\design\\assets\\female-character-v1\\b-cheng.png",
+      "editPrompt": "For B: preserve the long straight orange hair, the off-center part, the curved front strand and the quietly thoughtful eyes. Remove the large round clasp completely. Bring long hair ends around the jaw into a compact rounded taper, so the logo remains a HEAD and does not trail to shoulders or the bottom of the canvas. Her expression stays serene and bright, with a subtly warmer mouth. Same nearly three-quarter angle as original, slightly more frontal to show both eyes. DO NOT make the hair a short bob."
+    },
+    {
+      "code": "C2",
+      "name": "穗",
+      "file": "c2-sui.png",
+      "reference": "docs\\design\\assets\\female-character-v1\\c-sui.png",
+      "editPrompt": "For C: preserve the soft separated bangs, gentle friendly brown eyes, the original faint smile, and the low side-braid character. Reduce the braid to just a SHORT, understated segment tucked close under one ear near the jaw; no huge hanging braid or bow. Hair and tiny braid do not extend beyond a head-only silhouette. Keep the small approachable chin and warm smile. Same feminine soft anime style, not mature corporate art and not a generic flat female symbol."
+    }
+  ]
+}

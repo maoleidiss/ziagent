@@ -1,0 +1,13 @@
+{
+  "title": "ZiAgent 预览测试数据",
+  "version": "0.42.30",
+  "formats": ["HTML", "PDF", "Word", "JSON"],
+  "checks": {
+    "html": { "expect": "渲染出标题、表格与样式", "script": "应执行并显示时间" },
+    "pdf": { "expect": "能翻页读到文字", "pages": 2 },
+    "docx": { "expect": "能读到段落文字" },
+    "json": { "expect": "结构化可读", "nested": { "depth": 3, "ok": true } }
+  },
+  "numbers": [1, 2.5, 1000],
+  "note": "如果你能完整看到本文件，说明 JSON 预览正常。"
+}

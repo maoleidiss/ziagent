@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97.1"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+
+[workspace.dependencies]
+anyhow = "1"
+async-channel = "2.3"
+async-stream = "0.3"
+base64 = "0.23.1"
+bytes = "1"
+fastrand = "2"
+futures = "0.3"
+glob = "0.3"
+http = "1"
+httpdate = "1"
+ignore = "0.4.25"
+indexmap = "2"
+iroh = { version = "1.6", default-features = false, features = ["tls-ring", "portmapper"] }
+libc = "0.2.186"
+memchr = "2"
+mimalloc = { version = "=0.1.52", features = ["win_direct_tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "gzip", "charset", "rustls-no-provider", "multipart", "query"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+regex = "1.12.3"
+schemars = "1"
+serde = "1.0.181"
+serde_json = "1.0.54"
+sha2 = "0.11.1"
+similar = "3.2.1"
+thiserror = "2"
+tokio = "1"
+tracing = { version = "0.1", features = ["release_max_level_info"] }
+tracing-subscriber = "0.3"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+url = "2"
+uuid = "1"
+
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.test]
+debug = 0
+incremental = true
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
+debug = 0
+incremental = true
+
+[profile.mobile-release]
+inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = "symbols"
+debug = 0
+incremental = true

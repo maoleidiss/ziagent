@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZiAgent Mobile</string>
+    <string name="shortcut_moment">记条动态</string>
+    <string name="shortcut_moment_long">发一条动态或笔记</string>
+    <string name="shortcut_home">个人智能</string>
+    <string name="shortcut_home_long">与个人智能对话</string>
+    <string name="shortcut_sessions">PC 会话</string>
+    <string name="shortcut_sessions_long">查看或继续桌面端会话</string>
+</resources>

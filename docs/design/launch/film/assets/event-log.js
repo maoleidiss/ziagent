@@ -1,0 +1,1 @@
+window.ziEventLog = "{\"n\":18,\"type\":\"push\",\"role\":\"user\"}\n{\"n\":40,\"type\":\"push\",\"role\":\"user\",\"toolresult\":\"read\"}\n{\"n\":54,\"type\":\"push\",\"role\":\"user\",\"toolresult\":\"write\"}\n{\"n\":62,\"type\":\"push\",\"role\":\"assistant\"}";

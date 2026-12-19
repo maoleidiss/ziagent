@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+*.ps1 text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.pdf -text
+*.png -text
+*.jpg -text
+*.mp4 -text
