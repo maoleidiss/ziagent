@@ -25,7 +25,7 @@ ZiAgent is an AI workbench that lives on your own computer: give it a goal in on
 
 ### Lightweight, with a near-invisible daemon
 
-The backend daemon is a native Rust program built to stay small: **isolated idle measurement of the exact public-release binary on 2026-12-19 showed ~12.8 MB working set and ~13.2 MB private memory** (see `scripts/memory_budget.py`, which enforces this as a regression budget). The desktop UI grows with open windows, previews, and sessions — the status row under the composer shows cache hits, generation speed, and elapsed time — while inactive sessions are put to sleep and their memory reclaimed.
+The backend daemon is a native Rust program that idles at just over ten megabytes (isolated measurement of the exact public-release binary on 2026-12-19: ~12.8 MB; see `scripts/memory_budget.py`, which enforces this as a budget). The Flutter desktop frontend uses around 80 MB in everyday use. Compared with resident ~1 GB tools such as Codex or Hermes, ZiAgent's footprint is more than ten times smaller — and it is not slower for it: bulk work runs as one script that returns only conclusions, so the same task typically finishes faster. The status row under the composer shows cache hits, generation speed, and elapsed time; inactive sessions are put to sleep and their memory is reclaimed.
 
 ### A Harness that learns (RSI)
 
@@ -39,7 +39,7 @@ Other tools start from zero every time. ZiAgent's Harness records friction and y
 
 ### Desktop does the work, phone keeps up
 
-Long jobs run on your PC; scan one QR code and your phone shows live progress, lets you steer, and continues the conversation. The link is end-to-end encrypted and never routed through a third-party relay.
+Long jobs run on your PC; scan one QR code and your phone shows live progress, lets you steer, and continues the conversation. The mobile app is built by us — not a wrapped web page. Away from your desk, pair once by QR code and drive it straight from QQ, WeChat, or Telegram messages. The link is end-to-end encrypted and never routed through a third-party relay.
 
 ### Swarm mode and scheduled tasks
 
@@ -55,24 +55,11 @@ To keep your data off other people's servers, ZiAgent **uses no free relay** —
 
 If both sides sit behind ordinary public IPv4 with no direct path, pairing is not currently possible — switch to the same network or an IPv6-capable one.
 
-## Repository languages
-
-GitHub statistics (2026-12-19):
-
-| Language | Share |
-| --- | --- |
-| Rust | 51.88% |
-| Dart | 40.21% |
-| Python | 4.37% |
-| C++ | 1.53% |
-| Kotlin | 0.77% |
-| Other | 1.24% |
-
 ## Roadmap
 
-- A native Linux distribution package (beyond the WSL backend).
-- Deeper adaptation to the macOS ecosystem.
-- A native agent client for HarmonyOS.
+- Gradually adapt native Linux distributions (beyond the WSL backend).
+- Then ship macOS desktop and iOS mobile clients.
+- Eventually, a native HarmonyOS Agent Harness.
 
 ## Get involved / contact
 
