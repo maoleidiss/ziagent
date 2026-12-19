@@ -6,7 +6,7 @@
 
 **Say what you wish for — ZiAgent gets it done.**
 
-ZiAgent is an AI workbench that lives on your own computer: give it a goal in one sentence, and it reads files, edits code, runs commands, and shows you the results in its own windows, inside a workspace you choose. Long tasks keep running on your PC while your phone scans a QR code to check progress and jump back in. Under the hood, its Harness learns from friction and feedback, distilling reusable skills so the next task goes smoother than the last.
+ZiAgent is a Rust harness that runs on your own computer: give it a goal in one sentence, and it reads files, edits code, runs commands, and shows you the results in its own windows, inside a workspace you choose. Long tasks keep running on your PC while your phone scans a QR code to check progress and jump back in. Under the hood, it learns from friction and feedback, distilling reusable skills so the next task goes smoother than the last.
 
 > **Status: Beta (early access, under rapid development)**
 > This is an early release and rough edges are expected. Please open an [Issue](https://github.com/maoleidiss/ziagent/issues) (with version, OS, and logs) or send a PR — the maintainer reviews them and will fix what he can, as promptly as possible.
