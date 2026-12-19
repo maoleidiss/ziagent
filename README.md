@@ -1,31 +1,95 @@
+<p align="center">
+  <img src="docs/design/assets/female-bc-v2/c2-sui.png" alt="ZiAgent" width="150">
+</p>
+
 # ZiAgent
 
-**ZiAgent** 是一个本地优先、跨端协同的纯异步 AI Agent 与个人智能工作台：后端由纯异步 Rust 运行时与统一守护进程驱动（`crates/ziagent-*`），桌面端为基于 Flutter Desktop + Skia 的非 WebView 原生工作台（`apps/desktop`），移动端提供基于单栈 `iroh 1.6` E2EE QUIC 的 Android 伴生端（`apps/mobile`）。
+**说出你的愿望，ZiAgent 动手把它做完。**
 
-## 核心架构
+ZiAgent 是一个住在你自己电脑上的 AI 工作台：你用一句话交代目标，它就在你划定的工作区里读文件、改代码、跑命令、开窗口把结果给你看；电脑跑长任务时，手机随时扫码接上看进度、续上话。它还有一套会自己总结经验的 Harness：做错过、卡住过、被你纠正过的地方，会被提炼成可复用的技能，下次少走弯路。
 
-- **纯异步 Rust 引擎与统一守护进程**：
-  - `ziagent-core`：消息/历史、工具 Schema、错误重试分类与流式事件领域合同
-  - `ziagent-memory`：无数据库 JSONL 会话日志、增量 `EventIndex`、内容寻址 `blobs/<sha256>` 产物与压缩基础
-  - `ziagent-provider`：OpenAI Chat / OpenAI Responses / Anthropic / Gemini 四协议请求装配、SSE 流、KV Cache 断点与四层用户配置 `effort` 解析
-  - `ziagent-tools`：流式 `read`（含 PDF/Office 解析）、并行 `search`、`write`、`edit`（精确替换 / V4A 补丁）与 `bash`（跨平台 Shell 探测、`WarmShell` 池、ConPTY 与 `ProcessJob`）
-  - `ziagent-runtime`：单共享 Tokio 纯异步双循环内核、无锁因果 DAG 工具并发调度、`Steer` 无损软收口与大产物溢写
-  - `ziagent-harness`：分层工具体系（Tier-0 常驻正交工具经 `CachePoint::ToolsThrough` 锁定前缀，扩展能力按需经 `tool_search` 加载）、嵌入式 `rquickjs` `ptc` 编排、四层压缩、Bot 自进化、个人智能伴侣与群聊协作
-  - `ziagent-server`：统一 `ziagent-daemon` 守护进程，面向本地桌面提供纯 `AF_UNIX` + `8B ZIMP + MessagePack`，面向移动端与跨机 Mesh 提供单栈 `iroh 1.6` E2EE QUIC、配对票据、定时任务与 IM 网关
-  - `ziagent-mobile-net`：移动端单栈 `iroh 1.6` C-ABI / JNI 客户端内核
-- **原生双端与共享包**：
-  - `packages/ziagent_protocol`：双端共享状态 DTO 与传输抽象
-  - `packages/ziagent_ui_core`：双端共享原生 UI 组件核（思维链、Markdown、Bot 头像、二维码、思考滑块）
-  - `apps/desktop`：Windows / macOS 原生桌面工作台（默认 `cpu_low_mem` Skia SwiftShader，零 WebView）
-  - `apps/mobile`：Android 17+ 首发原生客户端（5 页舞台、3D 肖像、双端动态与笔记增量同步、Kotlin 轻量后台保活）
+> **状态：Beta（内测版，正在快速迭代中）**
+> 这是早期版本，功能在持续打磨，使用中遇到问题很正常。欢迎提交 [Issue](https://github.com/maoleidiss/ziagent/issues)（请附版本号、系统和日志）或直接提 PR——维护者会认真看、尽量修复和回复。
 
-## 本地构建、安装与验证
+简体中文 | [English](README.en.md)
 
-环境要求：Rust `1.97.1`（见 `rust-toolchain.toml`）、Windows MSVC Build Tools（或 macOS Xcode）、Flutter SDK `3.x` 与 Python `3.11+`。
+## 快速开始
+
+1. 从 [Release v0.44.7](https://github.com/maoleidiss/ziagent/releases/tag/v0.44.7) 下载 `ZiAgent-Setup-0.44.7.exe`，双击安装（默认装到 `%LOCALAPPDATA%\Programs\ZiAgent`，界面里可改目录）。也可以下载免安装的便携 ZIP 解压即用。
+2. 打开 ZiAgent，在设置里填上你自己的模型服务地址和密钥即可开工（也可以用 `ZIAGENT_API_KEY` 等环境变量，详见下方“从源码构建”）。会话与配置保存在 `~/.ziagent`，和安装目录分开，卸载不会删掉它们。
+3. 手机端：安装 [Releases 里的 APK](https://github.com/maoleidiss/ziagent/releases/download/v0.44.7/ZiAgent-Mobile-1.22.0-release.apk)（仅 arm64-v8a），在电脑端打开“连接”扫码配对。
+
+> Windows 安装包暂未做代码签名，首次运行可能出现 SmartScreen 提示，请先核对 Release 页上的 SHA256。
+
+## 为什么值得试试
+
+### 轻得起，后台几乎不占地方
+
+ZiAgent 的后台守护进程是原生 Rust 程序，贵在克制：**2026-12-19 用公开版便携包里的同一二进制隔离启动实测，空闲工作集约 12.8 MB、私有提交约 13.2 MB**（测量脚本见 `scripts/memory_budget.py`，含预算门）。桌面端随打开的窗口、预览和会话增长，输入栏底部状态行随时能看到缓存命中、生成速率和运行耗时；不活跃的会话会自动休眠并回收内存，开得再多窗口也尽量保持清爽。
+
+### 会越用越顺手的 Harness RSI
+
+别的工具每次都从零开始，ZiAgent 的 Harness 会“吃一堑长一智”：任务中遇到的摩擦和你的反馈会被记录成技能草案，先过离线评测，能稳定复用才晋升为正式技能；验证不好的会被淘汰，改坏了可以回滚。它不是背台词，是把你项目里真正管用的做法沉淀下来。
+
+### 省 Token，而不是烧 Token
+
+- 常驻工具前缀固定、缓存断点锁定，重复请求尽量命中服务商缓存。
+- 大批量的活儿（全仓搜索、批量读档、汇总统计）用一段脚本一次跑完，只把结论带回来，不把几百个文件塞进上下文。
+- 长对话自动压缩并保留最近上下文，任务跑到几百轮也不用从头再来。
+
+### 电脑干活，手机接力
+
+长任务在电脑上跑，手机扫个码就能看进度、补一句要求、接着聊。连接全程加密，不经过任何第三方中继服务器。
+
+### 蜂群模式和定时任务
+
+一句话目标可以拆成多个子任务并行干（默认上限 16 个子代理），用共享任务板协调、根会话汇总验收；也可以把重复活儿挂成定时任务，到点自动开工。
+
+## 手机连接说明（请先看这一条）
+
+为了不让你的数据绕道别人服务器，ZiAgent **没有使用免费中继**，手机和电脑之间只走直连。请按你的网络三选一：
+
+- **同一个局域网**（家里/办公室 Wi-Fi）：直接扫码连接，最稳。
+- **两边网络都有独立公网 IPv6**：跨网直连。
+- **可打洞或已做端口映射的网络**：优先尝试直连。
+
+如果电脑和手机都只有普通公网 IPv4、又打不通直连，目前无法建立连接，请先切到同网或 IPv6 环境。
+
+## 仓库语言构成
+
+GitHub 统计（2026-12-19）：
+
+| 语言 | 占比 |
+| --- | --- |
+| Rust | 51.88% |
+| Dart | 40.21% |
+| Python | 4.37% |
+| C++ | 1.53% |
+| Kotlin | 0.77% |
+| 其他 | 1.24% |
+
+## 未来展望
+
+- 发布原生 Linux 发行包（不止是 WSL 后端）。
+- 进一步适配 macOS 苹果生态。
+- 探索原生鸿蒙系统的 Agent 客户端。
+
+## 参与和联系
+
+- 反馈问题或建议：请开 [Issue](https://github.com/maoleidiss/ziagent/issues)，附版本号、系统和相关日志（请先删掉其中的密钥和私人路径）。能直接修的欢迎提 PR，贡献方式见 [CONTRIBUTING](.github/CONTRIBUTING.md)。
+- 安全问题请走 [SECURITY](.github/SECURITY.md) 私下报告，不要发公开 Issue。
+- 联系邮箱：<nagi314872505@163.com>
+
+## 从源码构建
+
+环境要求：Rust `1.97.1`（见 `rust-toolchain.toml`）、Windows MSVC Build Tools（或 macOS Xcode）、Flutter SDK `3.x`、Python `3.11+`。
 
 ```powershell
 # 一键编译并安装/热重启桌面端与守护进程（默认原子部署至 ~/.ziagent/desktop/current/）
 powershell -NoProfile -File scripts/install-ziagent.ps1 -Desktop -Offline -Serve -Relaunch
+
+# 构建图形安装器与便携 ZIP（产物在 artifacts/setup/）
+powershell -NoProfile -File scripts/package-setup.ps1
 
 # 离线诊断工作区与已有会话目录（不发起模型请求）
 cargo run --locked -p ziagent-harness --bin ziagent-doctor -- doctor
@@ -38,9 +102,16 @@ python -X utf8 scripts/maint-map.py audit --strict
 
 模型与运行配置默认保存在 `~/.ziagent/config.json`（参见根目录模板 [`config.example.json`](config.example.json) 与 [`.env.example`](.env.example)，均支持 `ZIAGENT_HOME` / `ZIAGENT_CONFIG` / `ZIAGENT_BASE_URL` / `ZIAGENT_MODEL` / `ZIAGENT_PROTOCOL` / `ZIAGENT_CONTEXT_WINDOW` / `ZIAGENT_API_KEY`），不纳入 Git 跟踪。完整运维脚本见[脚本说明](scripts/README.md)。
 
-## 工程文档与治理入口
+<details>
+<summary>技术细节（架构速览）</summary>
 
-- **开发与维护总控**：[AGENTS.md](AGENTS.md) · [低上下文精确维护指南](docs/governance/maintenance-guide.md)
-- **架构与协议真源**：[模块与子项目索引](docs/modules/index.md) · [REPO-ATLAS.md](docs/generated/REPO-ATLAS.md) · [ARCHITECTURE-MAP.md](docs/generated/ARCHITECTURE-MAP.md) · [PROTOCOL-SURFACE.md](docs/generated/PROTOCOL-SURFACE.md)
-- **核心规范合同**：[工具合同](docs/governance/tools.md) · [提示词合同](docs/governance/prompts.md) · [模型参数合同](docs/governance/model-parameters.md) · [版本号规范](docs/governance/versioning.md) · [Git 规范](docs/governance/git-workflow.md)
-- **开源许可与第三方致谢**：[LICENSE.md](LICENSE.md) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- **纯异步 Rust 运行时与统一守护进程**（`crates/ziagent-*`）：`ziagent-core` 领域合同、`ziagent-memory` 无数据库 JSONL 会话日志与内容寻址产物、`ziagent-provider` 四协议模型适配与缓存断点、`ziagent-tools` 流式工具与子进程托管、`ziagent-runtime` 无锁因果 DAG 调度、`ziagent-harness` 分层工具/脚本编排/四层压缩/自进化、`ziagent-server` 统一守护进程。
+- **原生双端**：桌面端 Flutter Desktop + Skia（`apps/desktop`，非 WebView、高分屏 PerMonitorV2）；移动端 Android（`apps/mobile`），单栈 iroh 1.6 E2EE QUIC。
+- **共享包**：`packages/ziagent_protocol` 双端 DTO 与传输抽象；`packages/ziagent_ui_core` 双端共享 UI 组件。
+
+模块索引见 [docs/modules/index.md](docs/modules/index.md)，机器生成的实时总览见 [REPO-ATLAS.md](docs/generated/REPO-ATLAS.md)。
+</details>
+
+## 许可证
+
+代码以 [Sustainable Use License 1.0](LICENSE.md) 发布（版权人：maolei）：允许个人与非商业使用、允许修改，禁止未经许可把软件本身或修改版作为商业服务转售或托管；第三方组件沿用各自原始许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。订阅式或定制的商业开发请通过上方邮箱联系。
