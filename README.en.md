@@ -37,6 +37,10 @@ Other tools start from zero every time. ZiAgent's Harness records friction and y
 - Bulk work (repo-wide search, batch reads, rollups) runs as one script that returns only conclusions — not hundreds of files dumped into context.
 - Long conversations auto-compact with recent context preserved, so hundred-turn tasks keep their thread.
 
+### One timeline for the whole job
+
+Beyond the classic chat view, ZiAgent offers a new way to look at work: **Timeline**. Every message you send becomes a node on a vertical timeline, and the whole job reads in the order it happened — when each step started, and whether it is running, failed, stopped, or corrected. Expand a node to walk its steps, tool calls, and subagent progress one by one, and click any step to jump straight to what it saw and produced. On long tasks — or after you steer mid-flight — following the line back shows exactly what the agent based each move on. Timeline and the classic view share the same underlying data; switch from the side rail in one click, and your choice is remembered.
+
 ### Desktop does the work, phone keeps up
 
 Long jobs run on your PC; scan one QR code and your phone shows live progress, lets you steer, and continues the conversation. The mobile app is built by us — not a wrapped web page. Away from your desk, pair once by QR code and drive it straight from QQ, WeChat, or Telegram messages. The link is end-to-end encrypted and never routed through a third-party relay.
