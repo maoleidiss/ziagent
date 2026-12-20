@@ -2,7 +2,7 @@
 
 > **单一真源承诺**：本文件 100% 由 `scripts/repo_atlas.py` 从 `Cargo.toml`、`pubspec.yaml`、Rust `use crate::`、Dart `import/part` 与跨端协议定义自动提取。任何手动修改都会被下次生成覆盖；架构漂移将由 `python -X utf8 scripts/maint-map.py audit --strict` 直接拦截。
 
-- **生产源码总量**：`269,062 / 270,000` 行（剩余 `938` 行）
+- **生产源码总量**：`269,071 / 270,000` 行（剩余 `929` 行）
 - **架构违规与环检测**：0 违规（严格单向 DAG）
 - **跨端接口索引**：IPC Req `94` · IPC Push `14` · HTTP `88` · iroh `45` · Slash `68` · Tools `30` · 桌面视图 `90` · 手机视图 `37` · 共享 UI `31` · FFI/JNI `25`
 
@@ -33,7 +33,7 @@ flowchart TB
         ziagent_ui_core["ziagent-ui-core<br/>14,987L · 24 files"]
     end
     subgraph L5["L5 纯呈现客户端层"]
-        ziagent_desktop["ziagent-desktop<br/>61,882L · 82 files"]
+        ziagent_desktop["ziagent-desktop<br/>61,888L · 82 files"]
         ziagent_mobile["ziagent-mobile<br/>28,180L · 48 files"]
     end
     ziagent_memory --> ziagent_core
@@ -74,7 +74,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     desk__root_["(root)/<br/>231L · 2 files"]
-    desk_l10n["l10n/<br/>897L · 1 files"]
+    desk_l10n["l10n/<br/>903L · 1 files"]
     desk_platform["platform/<br/>1,030L · 1 files"]
     desk_protocol["protocol/<br/>2,517L · 3 files"]
     desk_services["services/<br/>397L · 2 files"]

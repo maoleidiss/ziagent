@@ -512,6 +512,9 @@ OVERRIDE_I18N = {
         "guide.task": "3  回到对话，选择工作目录，试着说“只读查看这个项目，告诉我如何启动”。以后可在设置 → 模型中修改。",
         "guide.skip": "跳过，稍后配置",
         "guide.start": "开始对话",
+        "updates.note.v0460.title": "v0.46.0 · 模型接入与稳定性 (Git: 2f748a4)",
+        "updates.note.v0460.date": "2026-12-20",
+        "updates.note.v0460.items": "首次启动可直接配置模型，也可跳过。安装和卸载保留工作区。|修复并行任务覆盖计划、连续断流重试和多窗口过期订阅。|网页预览超时可改用浏览器，手机返回前台补齐当前会话。",
         "updates.note.v0450.title": "v0.45.0 · 委托、流式响应与重连 (Git: 37600e5)",
         "updates.note.v0450.date": "2026-12-20",
         "updates.note.v0450.items": "分片单独报告失败，保留成功结果；修复跨块流式解析和缓存参数兼容。|手机重连恢复订阅，桌面大图预览限制解码尺寸。",
@@ -533,8 +536,8 @@ OVERRIDE_I18N = {
         "updates.note.v0440.title": "v0.44.0 · 重连只补变化，多窗口共享草稿 (Git: 95ace31)",
         "updates.note.v0440.date": "2026-12-19",
         "updates.note.v0440.items": "配合手机 v1.22.0：首次保存可见历史后，重连批量核对版本，只补新增、变化或未完成的记录。|同一会话的窗口同步输入和附件增删。历史列表按需绘制，改名立即显示，保存失败自动回退。|稍向上滚动即可返回底部。预览默认放在当前窗口最右侧，多个窗口不再分别打开同一条指令。|长任务中的代理可以自动压缩上下文，完成的会话代理可继续复用。",
-        "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
-        "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
+        "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
+        "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
         "updates.availableBadge": "发现补丁版本 v0.28.1",
         "updates.readyDesc": "v0.28.1 补丁更新包已校验完成，重启后将保留当前打开的所有会话与草稿。",
         "updates.restartedToast": "已模拟完成更新并载入 v0.28.1",
@@ -610,6 +613,9 @@ OVERRIDE_I18N = {
         "guide.task": "3  Return to chat, choose a workspace and try “Read this project without changing it. How do I run it?” You can change this later in Settings → Models.",
         "guide.skip": "Skip for now",
         "guide.start": "Start chatting",
+        "updates.note.v0460.title": "v0.46.0 · Model setup and reliability (Git: 2f748a4)",
+        "updates.note.v0460.date": "2026-12-20",
+        "updates.note.v0460.items": "Connect a model on first launch or skip. Setup and uninstall keep workspaces intact.|Fix workers replacing plans, repeated stream interruptions and stale subscriptions across windows.|Open a stalled preview in your browser. Mobile catches up on resume.",
         "updates.note.v0450.title": "v0.45.0 · Delegation, streaming and reconnection (Git: 37600e5)",
         "updates.note.v0450.date": "2026-12-20",
         "updates.note.v0450.items": "Keep successful workers and report failures. Fix split stream frames and cache parameter compatibility.|Restore mobile subscriptions and bound desktop preview decoding.",
@@ -631,8 +637,8 @@ OVERRIDE_I18N = {
         "updates.note.v0440.title": "v0.44.0 · Faster reconnects and shared drafts (Git: 95ace31)",
         "updates.note.v0440.date": "2026-12-19",
         "updates.note.v0440.items": "Pair with Mobile v1.22.0. After the first history sync, reconnection checks versions in batches and fetches only new, changed or incomplete sessions.|Windows on the same session share text and attachment edits. History renders on demand, and renames appear immediately with rollback on failure.|Scroll up slightly to reveal the jump button. Previews open at the far right, with one window handling each request.|Agents can compact context during long tasks. Session agents can continue after handing off a result.",
-        "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
-        "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
+        "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
+        "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
         "updates.availableBadge": "v0.28.1 patch available",
         "updates.readyDesc": "v0.28.1 patch verified and staged. All open tabs and unsent drafts will be restored on restart.",
         "updates.restartedToast": "Simulated restart complete — now on v0.28.1",
@@ -1359,7 +1365,7 @@ def render_icons_dart(icon_map: dict[str, str], source_label: str) -> str:
     return "\n".join(lines)
 
 
-DYNAMIC_I18N_PREFIXES = ("settings.nav.", "theme.preset.", "updates.note.v044", "updates.note.v045", "composer.addMode.", "composer.cmd.", "composer.slashHint")
+DYNAMIC_I18N_PREFIXES = ("settings.nav.", "theme.preset.", "updates.note.v044", "updates.note.v045", "updates.note.v046", "composer.addMode.", "composer.cmd.", "composer.slashHint")
 
 
 def prune_unused_i18n(dicts: dict[str, dict[str, str]]) -> tuple[dict[str, dict[str, str]], int]:

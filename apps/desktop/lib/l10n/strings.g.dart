@@ -172,8 +172,8 @@ class ZiStrings {
     "models.item.removedToast": "已移除模型「{name}」",
     "updates.title": "更新",
     "updates.currentVersion": "ZiAgent Desktop",
-    "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
-    "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
+    "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
+    "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
     "updates.group.notes": "近期更新日志",
     "archive.title": "归档",
     "archive.group.policy": "自动归档策略",
@@ -443,6 +443,9 @@ class ZiStrings {
     "guide.task": "3  回到对话，选择工作目录，试着说“只读查看这个项目，告诉我如何启动”。以后可在设置 → 模型中修改。",
     "guide.skip": "跳过，稍后配置",
     "guide.start": "开始对话",
+    "updates.note.v0460.title": "v0.46.0 · 模型接入与稳定性 (Git: 2f748a4)",
+    "updates.note.v0460.date": "2026-12-20",
+    "updates.note.v0460.items": "首次启动可直接配置模型，也可跳过。安装和卸载保留工作区。|修复并行任务覆盖计划、连续断流重试和多窗口过期订阅。|网页预览超时可改用浏览器，手机返回前台补齐当前会话。",
   };
   static const Map<String, String> en = {
     "sidebar.heading": "Sessions",
@@ -615,8 +618,8 @@ class ZiStrings {
     "models.item.removedToast": "Removed model “{name}”",
     "updates.title": "Updates",
     "updates.currentVersion": "ZiAgent Desktop",
-    "updates.buildMac": "v0.45.0 · Build 2026.12.20 · macOS arm64",
-    "updates.buildWin": "v0.45.0 · Build 2026.12.20 · Windows x64",
+    "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
+    "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
     "updates.group.notes": "Recent Release Notes",
     "archive.title": "Archive",
     "archive.group.policy": "Auto-Archive Policy",
@@ -886,6 +889,9 @@ class ZiStrings {
     "guide.task": "3  Return to chat, choose a workspace and try “Read this project without changing it. How do I run it?” You can change this later in Settings → Models.",
     "guide.skip": "Skip for now",
     "guide.start": "Start chatting",
+    "updates.note.v0460.title": "v0.46.0 · Model setup and reliability (Git: 2f748a4)",
+    "updates.note.v0460.date": "2026-12-20",
+    "updates.note.v0460.items": "Connect a model on first launch or skip. Setup and uninstall keep workspaces intact.|Fix workers replacing plans, repeated stream interruptions and stale subscriptions across windows.|Open a stalled preview in your browser. Mobile catches up on resume.",
   };
 
   static String tr(String lang, String key, [Map<String, Object?> vars = const {}]) {

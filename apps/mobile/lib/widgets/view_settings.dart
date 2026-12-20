@@ -171,7 +171,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
           ('chatModel', 'bubble', '模型与对话', st.modelAdmin.defaultModel.isNotEmpty ? ziShortModelId(st.modelAdmin.defaultModel) : (st.selectedEffort?.toUpperCase() ?? '默认'), highlightSection == 'chatModel'),
           ('archived', 'archive', '归档会话', st.archivedSessions.isEmpty ? '管理归档' : '${st.archivedSessions.length} 条', highlightSection == 'archived'),
           ('profile', 'users', '个人资料', st.profile.nickname, highlightSection == 'profile'),
-          ('about', 'wrench', '保活与关于', 'v1.23.0', highlightSection == 'about'),
+          ('about', 'wrench', '保活与关于', 'v1.24.0', highlightSection == 'about'),
         ]),
       ],
     );
@@ -860,7 +860,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
   List<Widget> _buildAboutSection(ZiMobilePalette p) => [
         _cardBox(p, title: '应用版本与架构', children: [
           _kvRow('应用名称', 'ZiAgent Mobile', p),
-          _kvRow('应用版本', 'v1.23.0', p),
+          _kvRow('应用版本', 'v1.24.0', p),
           _kvRow('目标平台', 'Android 17 (API 37) / iOS 就绪', p),
           _kvRow('传输内核', '单栈 iroh 1.6 E2EE QUIC', p),
         ]),

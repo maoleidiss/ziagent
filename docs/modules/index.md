@@ -1,6 +1,6 @@
 # 模块与子项目索引（机器真源同步 · 禁止手填过时统计）
 
-> 按源码生成，运行 `graph --format check` 校验 · 生产预算：**`269,062 / 270,000` 行** · 完整可视化图谱见 [ARCHITECTURE-MAP.md](../generated/ARCHITECTURE-MAP.md) 与 [维护流程](../governance/atlas.md)。
+> 按源码生成，运行 `graph --format check` 校验 · 生产预算：**`269,071 / 270,000` 行** · 完整可视化图谱见 [ARCHITECTURE-MAP.md](../generated/ARCHITECTURE-MAP.md) 与 [维护流程](../governance/atlas.md)。
 
 ## 正式模块清单（按单向架构层 L0 → L5 排列）
 
@@ -19,7 +19,7 @@
 | L3 | `ziagent-protocol` | 4,659 | 10 | [规则](../../packages/ziagent_protocol/AGENTS.md) | *(无)* | 跨端纯 Dart 协议包：SessionStateView/Delta/Bot/群聊/个人空间 DTO 与 ZiTransportClient |
 | L4 | `ziagent-server` | 38,433 | 48 | [规则](../../crates/ziagent-server/AGENTS.md) | `core`, `harness`, `iroh-wire`, `provider`, `tools` | 统一后端守护进程：Daemon/ZIMP/HTTP/个人空间同步/iroh E2EE QUIC/IM 网关/群聊/定时 |
 | L4 | `ziagent-ui-core` | 14,987 | 24 | [规则](../../packages/ziagent_ui_core/AGENTS.md) | `protocol` | 跨端共享纯 Flutter UI 核：Bot 头像/思维链/Markdown/二维码/思考滑块/委派卡片 |
-| L5 | `ziagent-desktop` | 61,882 | 82 | [规则](../../apps/desktop/AGENTS.md) | `server`, `protocol`, `ui-core` | 原生桌面工作台：Flutter Desktop + Skia/纯 AF_UNIX IPC/多窗与分屏/设置与预览 |
+| L5 | `ziagent-desktop` | 61,888 | 82 | [规则](../../apps/desktop/AGENTS.md) | `server`, `protocol`, `ui-core` | 原生桌面工作台：Flutter Desktop + Skia/纯 AF_UNIX IPC/多窗与分屏/设置与预览 |
 | L5 | `ziagent-mobile` | 28,180 | 48 | [规则](../../apps/mobile/AGENTS.md) | `server`, `mobile-net`, `protocol`, `ui-core` | Android 17 首发移动/平板客户端：5 页视图/3D GLSL 肖像/双端动态笔记/单栈 iroh QUIC |
 
 ## 新建模块同步标准

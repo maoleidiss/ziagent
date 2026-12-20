@@ -1,6 +1,6 @@
 # ZiAgent 机器真源总览（L0 自动生成 · 严禁手改）
 
-> 生成命令：`python -X utf8 scripts/maint-map.py graph --format sync` · 预算：**`269,062 / 270,000` 行（余 938 行）** · 超 1,500 行文件：**31** 个 · 分层违规：**0** 项
+> 生成命令：`python -X utf8 scripts/maint-map.py graph --format sync` · 预算：**`269,071 / 270,000` 行（余 929 行）** · 超 1,500 行文件：**31** 个 · 分层违规：**0** 项
 
 | 层级 | 模块 | 路径 | 生产行数 | 文件数 | 上游依赖 | 职责摘要 |
 |---|---|---|---:|---:|---|---|
@@ -16,7 +16,7 @@
 | L3 | `ziagent-protocol` | `packages/ziagent_protocol` | 4,659 | 10 | *(底座)* | 跨端纯 Dart 协议包：SessionStateView/Delta/Bot/群聊/个人空间 DTO 与 ZiTransportClient |
 | L4 | `ziagent-server` | `crates/ziagent-server` | 38,433 | 48 | `core`, `harness`, `iroh-wire`, `provider`, `tools` | 统一后端守护进程：Daemon/ZIMP/HTTP/个人空间同步/iroh E2EE QUIC/IM 网关/群聊/定时 |
 | L4 | `ziagent-ui-core` | `packages/ziagent_ui_core` | 14,987 | 24 | `protocol` | 跨端共享纯 Flutter UI 核：Bot 头像/思维链/Markdown/二维码/思考滑块/委派卡片 |
-| L5 | `ziagent-desktop` | `apps/desktop` | 61,882 | 82 | `server`, `protocol`, `ui-core` | 原生桌面工作台：Flutter Desktop + Skia/纯 AF_UNIX IPC/多窗与分屏/设置与预览 |
+| L5 | `ziagent-desktop` | `apps/desktop` | 61,888 | 82 | `server`, `protocol`, `ui-core` | 原生桌面工作台：Flutter Desktop + Skia/纯 AF_UNIX IPC/多窗与分屏/设置与预览 |
 | L5 | `ziagent-mobile` | `apps/mobile` | 28,180 | 48 | `server`, `mobile-net`, `protocol`, `ui-core` | Android 17 首发移动/平板客户端：5 页视图/3D GLSL 肖像/双端动态笔记/单栈 iroh QUIC |
 
 完整依赖图见 [ARCHITECTURE-MAP.md](ARCHITECTURE-MAP.md)。交互看板由同步命令在本机生成，见 [维护流程](../governance/atlas.md)。
