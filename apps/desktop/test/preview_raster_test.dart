@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ziagent_desktop/widgets/preview_raster.dart';
+import 'package:ziagent_ui_core/ziagent_ui_core.dart' show ZiImageMediaCodec;
 
 Future<Uint8List> _png(int width, int height) async {
   final recorder = ui.PictureRecorder();
@@ -50,9 +51,18 @@ void main() {
     expect((frame.image.width, frame.image.height), (1, 512));
   });
 
+  test('non-images survive legacy image detection unchanged', () {
+    final text = utf8.encode('hello 世界，这不是图片');
+    for (final input in [text, utf8.encode(base64Encode(text)), Uint8List(0)]) {
+      expect(ZiImageMediaCodec.maybeDecodeBase64Image(input), input);
+    }
+  });
+
   test('small legacy base64 preview keeps native dimensions', () async {
     final bytes = await _png(32, 16);
     final encoded = Uint8List.fromList(utf8.encode(base64Encode(bytes)));
+    expect(ZiImageMediaCodec.maybeDecodeBase64Image(bytes), bytes);
+    expect(ZiImageMediaCodec.maybeDecodeBase64Image(encoded), bytes);
     final raster = await ZiPreviewRaster.read(encoded);
     expect(raster.bytes, bytes);
     expect(raster.cacheSize(const ui.Size(1920, 1080), 2), (

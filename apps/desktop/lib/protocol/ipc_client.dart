@@ -1269,7 +1269,10 @@ class ZiIpcClient {
         }
       case 'patch':
         final sid = decoded['session_id']?.toString() ?? '', patch = decoded['patch'];
-        if (sid.isNotEmpty && patch is Map) _patches.add(ZiIpcPatchEvent(sessionId: sid, patch: patch));
+        if (sid.isNotEmpty && patch is Map) {
+          _patches.add(ZiIpcPatchEvent(sessionId: sid, patch: decoded['stable_history'] == true
+              ? {...patch, 'stable_history': true} : patch));
+        }
       case 'catalog_changed':
         if (decoded['catalog'] is Map) _catalogUpdates.add(_scopedCatalog(SessionCatalog.fromMap(decoded['catalog'] as Map)));
       case 'model_catalog_changed':

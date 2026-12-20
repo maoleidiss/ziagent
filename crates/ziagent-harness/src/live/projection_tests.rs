@@ -96,31 +96,55 @@ fn compacted_history_expands_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = DirStore::open(dir.path()).unwrap();
     let mut c = Conversation::default();
-    c.push(Message::user("ORIGINAL_ONE"));
+    let first = format!("ORIGINAL_ONE{}中段{}END", "文".repeat(500), "字".repeat(500));
+    c.push(Message::user(&first));
     c.push(Message::assistant("REPLY_ONE"));
-    c.push(Message::user("ORIGINAL_TWO"));
+    let second = c.push(Message::user("ORIGINAL_TWO"));
     ziagent_memory::save(&store, "main", &mut c).unwrap();
     let mut st = ziagent_memory::SummaryState::default();
     st.summary = "SUMMARY_ONE".into();
-    ziagent_memory::apply_summary(&mut c, None, &st).unwrap();
+    ziagent_memory::apply_summary(&mut c, Some(second), &st).unwrap();
     ziagent_memory::save(&store, "main", &mut c).unwrap();
+    let mut c = Conversation(ziagent_memory::load(&store, "main").unwrap());
     c.push(Message::user("AFTER_ONE"));
     let mut st2 = ziagent_memory::SummaryState::default();
     st2.summary = "SUMMARY_TWO".into();
-    ziagent_memory::apply_summary(&mut c, None, &st2).unwrap();
+    let latest_only: Vec<_> = (0..c.messages().len()).filter_map(|i| c.entry(i)).collect();
+    let tail = c.push(Message::assistant("KEPT_REPLY"));
+    ziagent_memory::apply_summary(&mut c, Some(tail), &st2).unwrap();
+    c.extend((0..145).map(|_| Message::assistant("recent")));
+    c.push(Message::user("LATEST"));
+    assert_eq!(c.id(1), Some(tail));
+    let live = project_tail_items(&c, usize::MAX);
+    let backing = SessionStore(Arc::new(ziagent_memory::MemoryStore::default()));
+    let mut slot = None;
+    let cache = std::collections::BTreeMap::from([(c.id(0).unwrap(), latest_only)]);
+    sync_history_projection(&mut slot, &c, None, Some(&backing), "main", Some(&cache), &HashMap::new());
+    let projected = slot.unwrap();
+    let DisplayItem::User { text, text_artifact: Some(reference), .. } = &projected.items[0] else {
+        panic!("long input has no recoverable source");
+    };
+    assert!(text.len() <= PROJECTION_USER_CAP);
+    assert_eq!(ziagent_memory::read_artifact(&*backing.0, reference).unwrap(), first.as_bytes());
+    assert_eq!(projected.items.len(), live.len());
     ziagent_memory::save(&store, "main", &mut c).unwrap();
     drop(store);
     let log = dir.path().join("logs").join("main.jsonl");
-    assert!(log.exists(), "log missing: {}", log.display());
-    let items = history_items(&log).unwrap();
-    let texts: Vec<String> = items.iter().map(|it| match it {
-        DisplayItem::User { text, .. } => text.clone(),
-        DisplayItem::Assistant { text, .. } => text.clone(),
-        _ => String::new(),
-    }).collect();
-    assert!(texts.iter().any(|t| t.contains("ORIGINAL_ONE")), "missing ORIGINAL_ONE in {texts:?}");
-    assert!(texts.iter().any(|t| t.contains("ORIGINAL_TWO")), "missing ORIGINAL_TWO in {texts:?}");
-    assert!(texts.iter().any(|t| t.contains("AFTER_ONE")), "missing AFTER_ONE in {texts:?}");
+    let raw = std::fs::read_to_string(&log).unwrap();
+    for token in ["ORIGINAL_ONE", "REPLY_ONE", "SUMMARY_ONE", "SUMMARY_TWO", "LATEST"] {
+        assert!(raw.contains(token), "missing {token} in saved log");
+    }
+    let reopened = history_items(&log).unwrap();
+    for items in [&live[..], &reopened[..]] {
+        let texts: Vec<_> = items.iter().filter_map(|it| match it {
+            DisplayItem::User { text, .. } | DisplayItem::Assistant { text, .. }
+                if text != "__ZIAGENT_COMPACTED__" => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(texts.len(), 151);
+        assert_eq!(&texts[..5], &[first.as_str(), "REPLY_ONE", "ORIGINAL_TWO", "AFTER_ONE", "KEPT_REPLY"]);
+        assert_eq!(texts.last(), Some(&"LATEST"));
+    }
 }
 
 #[test]

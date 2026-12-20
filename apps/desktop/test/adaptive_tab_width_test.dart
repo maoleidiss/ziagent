@@ -3,127 +3,44 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ziagent_desktop/widgets/adaptive_tab_width.dart';
 
 void main() {
-  group('ziAdaptiveTabWidths', () {
-    test('short titles clamp to min, long titles clamp to max', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [40, 500],
-        availableWidth: 2000,
-        minWidth: 96,
-        maxWidth: 210,
-      );
-      expect(widths, [96.0, 210.0]);
-    });
+  List<double> widths(List<double> natural, double space, {bool scroll = false, double min = 96}) =>
+      ziAdaptiveTabWidths(naturalWidths: natural, availableWidth: space, minWidth: min, maxWidth: 210, allowMinOverflow: scroll);
 
-    test('fits content width when space is ample', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [120, 150, 96],
-        availableWidth: 1000,
-        minWidth: 96,
-        maxWidth: 210,
-      );
-      expect(widths, [120.0, 150.0, 96.0]);
+  for (final (label, natural, space, scroll, expected) in const <(String, List<double>, double, bool, List<double>)>[
+    ('clamp both ends', [40, 500], 2000, false, [96, 210]),
+    ('ample space', [120, 150, 96], 1000, false, [120, 150, 96]),
+    ('equal squeeze', [300, 300], 300, false, [150, 150]),
+    ('scrollable overflow', [200, 200], 100, true, [200, 200]),
+    ('non-scrollable fallback', [200, 200], 100, false, [50, 50]),
+    ('empty strip', [], 100, false, []),
+    ('unbounded', [120], double.infinity, false, [120]),
+  ]) {
+    test('tab allocation: $label', () {
+      expect(widths(natural, space, scroll: scroll), orderedEquals(expected.map((w) => closeTo(w, 0.001))));
     });
+  }
 
-    test('shrinks proportionally above min when space is tight', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [300, 300],
-        availableWidth: 300,
-        minWidth: 96,
-        maxWidth: 210,
-      );
-      // desired [210, 210] -> 等比收缩到总宽 300, 每枚 150。
-      expect(widths.length, 2);
-      expect(widths[0], closeTo(150, 0.001));
-      expect(widths[1], closeTo(150, 0.001));
-      expect(widths[0] + widths[1], closeTo(300, 0.001));
-    });
-
-    test('longer titles keep wider tabs under squeeze', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [210, 120],
-        availableWidth: 264,
-        minWidth: 96,
-        maxWidth: 210,
-      );
-      expect(widths[0], greaterThan(widths[1]));
-      expect(widths[0] + widths[1], closeTo(264, 0.001));
-      expect(widths[1], greaterThanOrEqualTo(96));
-    });
-
-    test('scrollable bars keep desired widths beyond available', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [200, 200],
-        availableWidth: 100,
-        minWidth: 96,
-        maxWidth: 210,
-        allowMinOverflow: true,
-      );
-      expect(widths, [200.0, 200.0]);
-    });
-
-    test('non-scrollable bars scale down as last resort', () {
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: const [200, 200],
-        availableWidth: 100,
-        minWidth: 96,
-        maxWidth: 210,
-      );
-      expect(widths, [50.0, 50.0]);
-    });
-
-    test('empty and unbounded cases', () {
-      expect(
-        ziAdaptiveTabWidths(naturalWidths: const [], availableWidth: 100, minWidth: 96, maxWidth: 210),
-        isEmpty,
-      );
-      expect(
-        ziAdaptiveTabWidths(
-          naturalWidths: const [120],
-          availableWidth: double.infinity,
-          minWidth: 96,
-          maxWidth: 210,
-        ),
-        [120.0],
-      );
-    });
+  test('longer titles keep more of the remaining space under squeeze', () {
+    final result = widths([210, 120], 264);
+    expect(result[0], greaterThan(result[1]));
+    expect(result[0] + result[1], closeTo(264, 0.001));
+    expect(result[1], greaterThanOrEqualTo(96));
   });
 
-  group('ziEffectiveTabMinWidth', () {
-    test('ample width keeps the nominal minimum', () {
-      expect(ziEffectiveTabMinWidth(minWidth: 96, availableWidth: 2000, tabCount: 10), 96.0);
-      expect(ziEffectiveTabMinWidth(minWidth: 96, availableWidth: 100, tabCount: 0), 96.0);
-      expect(ziEffectiveTabMinWidth(minWidth: 96, availableWidth: double.infinity, tabCount: 10), 96.0);
-    });
-
-    test('tight width drops the minimum to available/n (equal split, floor 48)', () {
-      expect(ziEffectiveTabMinWidth(minWidth: 96, availableWidth: 700, tabCount: 10), 70.0);
-      expect(ziEffectiveTabMinWidth(minWidth: 96, availableWidth: 400, tabCount: 10), 48.0);
-    });
-
-    test('tight bars divide the full width equally instead of scrolling tabs away', () {
-      const naturals = [200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0];
-      final effMin = ziEffectiveTabMinWidth(minWidth: 96, availableWidth: 700, tabCount: naturals.length);
-      final widths = ziAdaptiveTabWidths(
-        naturalWidths: naturals,
-        availableWidth: 700,
-        minWidth: effMin,
-        maxWidth: 210,
-        allowMinOverflow: true,
-      );
-      expect(widths.length, 10);
-      expect(widths.every((w) => (w - 70.0).abs() < 0.001), isTrue);
-      expect(widths.fold<double>(0, (a, b) => a + b), closeTo(700, 0.001));
-    });
+  test('minimum adapts to available width without hiding ten tabs', () {
+    double min(double space, [int count = 10]) => ziEffectiveTabMinWidth(minWidth: 96, availableWidth: space, tabCount: count);
+    expect([min(2000), min(100, 0), min(double.infinity), min(700), min(400)], [96, 96, 96, 70, 48]);
+    final result = widths(List.filled(10, 200), 700, scroll: true, min: min(700));
+    expect(result, hasLength(10));
+    expect(result, everyElement(closeTo(70, 0.001)));
+    expect(result.reduce((a, b) => a + b), closeTo(700, 0.001));
   });
 
-  group('ziMeasureTabTextWidth', () {
+  test('title measurement respects real text width', () {
     const style = TextStyle(fontSize: 11.6, fontWeight: FontWeight.w600);
-    test('measures longer titles wider, empty is zero', () {
-      final short = ziMeasureTabTextWidth('你好', style, TextScaler.noScaling);
-      final long = ziMeasureTabTextWidth('你好问候开场啊', style, TextScaler.noScaling);
-      expect(short, greaterThan(0));
-      expect(long, greaterThan(short));
-      expect(ziMeasureTabTextWidth('', style, TextScaler.noScaling), 0);
-    });
+    double measure(String text) => ziMeasureTabTextWidth(text, style, TextScaler.noScaling);
+    expect(measure('你好'), greaterThan(0));
+    expect(measure('你好问候开场啊'), greaterThan(measure('你好')));
+    expect(measure(''), 0);
   });
 }

@@ -117,19 +117,20 @@ class _ZiConversationPaneState extends ConsumerState<ZiConversationPane> {
   /// 程序内滚动（初始定位/跟随底部/回补 jumpTo）一律不触发：刚打开长会话时像素为 0
   /// 曾抢跑整段分页加载并与订阅唤醒并发重复建连，是历史会话打开缓慢的来源之一。
   void _maybeAutoLoadEarlier() {
-    if (_loadingEarlier || _programmaticScroll || !_scroll.hasClients) return;
+    if (_loadingEarlier || _programmaticScroll || !_scroll.hasClients || widget.focusedAgentId != null) return;
     final pos = _scroll.position;
     // 已在底部跟随时无需回补历史；用户上翻后守卫会把 follow 置 false，不会挡住真实需求。
     if (_followBottom && pos.extentAfter <= 1.0) return;
     // 估算型列表在首帧/回补后还会修正 maxScrollExtent；等连续两次稳定再认作真实上翻，
     // 否则一次打开长会话就会串行拉取整段历史。
     final extent = pos.maxScrollExtent;
-    if (_autoLoadExtent != extent) {
+    final atTop = pos.pixels <= pos.minScrollExtent && pos.extentAfter > 1;
+    if (!atTop && _autoLoadExtent != extent) {
       _autoLoadExtent = extent;
       _autoLoadStableTicks = 0;
       return;
     }
-    if (_autoLoadStableTicks < 2) {
+    if (!atTop && _autoLoadStableTicks < 2) {
       _autoLoadStableTicks++;
       return;
     }
@@ -542,7 +543,7 @@ class _ZiConversationPaneState extends ConsumerState<ZiConversationPane> {
     final projectionRev = _projectionRev;
     final turns = _turnsFor(items, projectionRev, allowStale: throttled);
     final itemsOffset = ref.watch(workbenchProvider.select((s) => activeId != null ? (s.sessions[activeId]?.itemsOffset ?? 0) : 0));
-    final hasEarlierHistory = activeId != null && itemsOffset > 0;
+    final hasEarlierHistory = activeId != null && widget.focusedAgentId == null && itemsOffset > 0;
     final isCompacting = ref.watch(
       workbenchProvider.select((s) {
         if (activeId == null) return false;
@@ -637,8 +638,15 @@ class _ZiConversationPaneState extends ConsumerState<ZiConversationPane> {
                         itemCount: totalEntries,
                         itemBuilder: (context, idx) {
                           if (hasEarlierHistory && idx == 0) {
-                            // 更早历史改为上翻自动加载（见 _maybeAutoLoadEarlier）：此处仅零高占位锚点，不再渲染加载按钮。
-                            return const SizedBox.shrink(key: ValueKey('load-earlier-history'));
+                            // 尾窗可能只有一个折叠的工具回合，不产生滚动事件；保留显式翻页和失败重试入口。
+                            final en = widget.prefs.language == 'en';
+                            return Center(child: ZiButton(
+                              key: const ValueKey('load-earlier-history'),
+                              palette: p, enabled: !_loadingEarlier,
+                              onTap: () => _loadEarlierHistory(activeId),
+                              label: _loadingEarlier ? (en ? 'Loading…' : '正在加载…')
+                                  : (en ? 'Load earlier messages' : '加载更早的消息'),
+                            ));
                           }
                           final turnIdx = idx - leadingCount;
                           if (timelineMode && turnIdx < episodes.length) {
@@ -1683,8 +1691,13 @@ class _TurnWidget extends ConsumerWidget {
       );
     }
 
+    Widget original(DisplayItem item) => ZiButton(
+      label: prefs.language == 'en' ? 'Open full message' : '查看消息全文',
+      palette: p, variant: ZiButtonVariant.link,
+      onTap: () => notifier.openArtifactPreview(item.textArtifact!, sessionId: sessionId, label: item.kind),
+    );
     if (turn.isUser) {
-      return _UserPromptBubble(
+      final bubble = _UserPromptBubble(
         item: turn.userItem!,
         sessionId: sessionId,
         prevWasAgent: prevWasAgent,
@@ -1692,6 +1705,8 @@ class _TurnWidget extends ConsumerWidget {
         palette: p,
         prefs: prefs,
       );
+      if (turn.userItem!.textArtifact == null) return bubble;
+      return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [bubble, original(turn.userItem!)]);
     }
 
     final showFinalDeliverables = !isInProgress;
@@ -1767,6 +1782,8 @@ class _TurnWidget extends ConsumerWidget {
                   _buildAssistantImageGallery(attachments: resp.attachments, sessionId: sessionId, palette: p, notifier: notifier),
               ],
           ],
+          for (final item in turn.milestones.followedBy(turn.responses))
+            if (item.textArtifact != null) original(item),
           if (!isInProgress && !hasTraceBlock && (turn.elapsedMs ?? 0) > 0)
             Padding(
               padding: const EdgeInsets.only(top: 2, bottom: 2),

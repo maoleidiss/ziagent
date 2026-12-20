@@ -97,6 +97,35 @@ async fn saturated_queue_samples_latest_view_before_first_snapshot() {
 }
 
 #[tokio::test]
+async fn window_advance_proves_prefix_but_replacement_invalidates_it() {
+    let make = |len: usize, replaced: bool| {
+        let mut v = View { ready: true, ..View::default() };
+        v.session.session_id = "s".into();
+        v.session.items = Arc::new((0..len).map(|i| DisplayItem::Assistant {
+            text: format!("reply {i}"), text_artifact: None, phase: None,
+            is_milestone: false, attachments: Vec::new(),
+        }).collect());
+        let mut revs = (1..=len as u64).collect::<Vec<_>>();
+        if replaced { revs[0] = 999; }
+        v.session.item_revs = Some(Arc::new(revs));
+        v.session.total_items = len;
+        Arc::new(v)
+    };
+    let (tx, mut rx) = mpsc::channel(1);
+    let (publish, views) = watch::channel(make(180, false));
+    let task = tokio::spawn(stream_session_deltas("s".into(), views, tx, Some(60)));
+    for (len, replaced, offset, stable) in [(180, false, 120, false), (241, false, 121, true), (242, true, 122, false)] {
+        if len != 180 { publish.send_replace(make(len, replaced)); }
+        let frame = timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        let msg = msgpack::from_slice::<serde_json::Value>(&frame[8..]).unwrap();
+        assert_eq!(msg["stable_history"], stable);
+        assert_eq!(msg["patch"]["view"]["session"]["items_offset"], offset);
+    }
+    drop(publish);
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn partial_header_is_not_a_clean_disconnect() {
     for len in 1..8 {
         let mut src = &[0u8; 8][..len];

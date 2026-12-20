@@ -539,18 +539,20 @@ pub fn apply_summary(
     let summary = Entry::new(Message::user(state.message()?)).by(summary_author());
     // 二次压缩时把前次摘要在其保全记录中就地展开：replaced_entries 直接保存全部原始条目，
     // 否则记录里只嵌着前次摘要本身，重启后最初的输入/输出无处可寻。
-    let prior: std::collections::HashMap<MessageId, Vec<Entry>> = Compacted::of(conversation)
-        .map(|(_, r)| (r.summary, r.replaced_entries))
-        .filter(|(_, v)| !v.is_empty())
-        .collect();
-    let entries: Vec<Entry> = (0..end)
-        .filter_map(|at| conversation.entry(at))
-        .flat_map(|e| match e.id.and_then(|id| prior.get(&id).cloned()) {
-            Some(orig) => orig,
-            None => vec![e],
-        })
-        .collect();
-    let replaced_hash = serde_json::to_vec(&entries).ok();
+    let mut entries = Vec::with_capacity(end);
+    let author = summary_author();
+    for entry in (0..end).filter_map(|at| conversation.entry(at)) {
+        if entry.author.as_ref() == Some(&author)
+            && let Some(id) = entry.id
+            && let Some(prior) = Compacted::archived_entries(conversation, id)
+        {
+            entries.extend(prior);
+        } else {
+            entries.push(entry);
+        }
+    }
+    let replaced_hash = serde_json::to_vec(&entries).ok()
+        .and_then(|bytes| content_hash(&bytes).0.get(..HASH_LEN).map(str::to_owned));
     let spliced = conversation.splice(..end, [summary], summary_author());
     if let Some(&summary) = spliced.changed.first() {
         let compacted = Compacted {
@@ -558,9 +560,8 @@ pub fn apply_summary(
             replaced: spliced.removed.clone(),
             // 本地记录保全：被替换的原始条目全文随 aside 持久化（不只是 ID）。
             // 二次压缩或会话重启后仍可从快照展开全部原始记录，压缩不损害本地历史。
-            replaced_entries: entries.clone(),
-            replaced_hash: replaced_hash
-                .and_then(|bytes| content_hash(&bytes).0.get(..HASH_LEN).map(str::to_owned)),
+            replaced_entries: entries,
+            replaced_hash,
             state: state.clone(),
         };
         let value = serde_json::to_value(compacted).unwrap_or_default();
@@ -599,6 +600,24 @@ pub struct Compacted {
 }
 
 impl Compacted {
+    /// Borrow only the matching archive; older asides can contain the entire conversation.
+    fn archive(conversation: &Conversation, id: MessageId) -> Option<&[serde_json::Value]> {
+        let author = summary_author();
+        conversation.asides().rev().find_map(|(_, aside)| {
+            if aside.kind != COMPACTED || aside.author != author
+                || MessageId::deserialize(&aside.value["summary"]).ok() != Some(id)
+            {
+                return None;
+            }
+            let raw = aside.value["replaced_entries"].as_array()?;
+            (!raw.is_empty()).then_some(raw.as_slice())
+        })
+    }
+
+    pub fn archived_entries(conversation: &Conversation, id: MessageId) -> Option<Vec<Entry>> {
+        Self::archive(conversation, id)?.iter().map(|v| Entry::deserialize(v).ok()).collect()
+    }
+
     pub fn of(conversation: &Conversation) -> impl Iterator<Item = (AsideId, Self)> + '_ {
         let records = conversation.asides();
         records.filter_map(|(id, aside)| Some((id, Self::read(aside)?)))

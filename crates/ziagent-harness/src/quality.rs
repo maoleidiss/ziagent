@@ -648,18 +648,12 @@ fn prepare_quality_overlays(rt: &mut Runtime, agent: Entity, model: &mut ModelRe
         .store
         .get::<QualityState>(agent)
         .map_or(0, |q| q.last_batch_nudge_batch);
-    // v27：只提醒「同轮原生并发」本身，绝不再附任何把少量调用升级成 ptc 的模板——
-    // 实测旧模板让模型在已经正确并发直调 8+ 个读取后又改成 ptc 包 3 个读取，反向恶化。
-    let low_batch_window = tel.recent_batch_sizes.len() >= 6
-        && tel.recent_batch_sizes[tel.recent_batch_sizes.len() - 6..]
-            .iter()
-            .map(|&n| u32::from(n))
-            .sum::<u32>()
-            < 72
-        && tel.total_tool_calls >= 24;
+    // 只看最近四批，避免漏掉连续双调用、误判正常的 4–8 路并发。PTC 单独提醒。
+    let recent = &tel.recent_batch_sizes;
     if tel.tool_batches.saturating_sub(last_batch) >= 4
-        && ((tel.consecutive_single_tool_steps >= 4 && tel.consecutive_single_tool_steps % 4 == 0)
-            || (low_batch_window && tel.tool_batches > 0 && tel.tool_batches % 4 == 0))
+        && tel.last_ptc_subcalls_batch != tel.tool_batches
+        && recent.len() >= 4
+        && recent[recent.len() - 4..].iter().all(|&n| matches!(n, 1 | 2))
     {
         let mut q = rt
             .store
@@ -668,15 +662,10 @@ fn prepare_quality_overlays(rt: &mut Runtime, agent: Entity, model: &mut ModelRe
             .unwrap_or_default();
         q.last_batch_nudge_batch = tel.tool_batches;
         rt.store.insert(agent, q);
-        hints.push(format!(
-            "Batching hint: recent batches are small ({} tool calls so far). Independent read/search calls belong as native tool calls in ONE turn — up to ~10-12 per turn is the normal shape (e.g. 4 searches + 4 reads = 8 native calls at once), and that is NOT something to wrap in ptc. Reserve ONE `ptc` script for (a) fan-out over more than a dozen enumerable targets, (b) filtering/aggregation/computation that must happen inside the script before returning, or (c) a multi-stage dependent pipeline or compiled skill. Locate targets with search first and read focused offset+limit spans; never filter away what could change the conclusion.",
-            tel.total_tool_calls
-        ));
+        hints.push("Batching hint: the last four native batches had 1-2 calls each. Send all known independent calls together in ONE turn (e.g. 4 searches + 4 reads = 8 native calls, not ptc). Wait only for actual dependencies; do not invent extra work.".to_owned());
     }
-    // v26：小批量 ptc 包装检测——运行时子调用数只有 1–10 次，说明这批读取/搜索本该同轮原生并发。
-    // 只在本批结算后就地提醒一次，不追溯历史，避免被当成长期噪音。
-    if tel.last_ptc_subcalls > 0
-        && tel.last_ptc_subcalls <= 10
+    // 只按本批实际结算次数提醒；不能按脚本里 tools. 出现次数推断循环和 mapSettled 的扇出。
+    if (1..=12).contains(&tel.last_ptc_subcalls)
         && tel.last_ptc_subcalls_batch == tel.tool_batches
         && tel.tool_batches > rt.store.get::<QualityState>(agent).map_or(0, |q| q.last_small_ptc_nudge_batch)
     {
@@ -690,82 +679,13 @@ fn prepare_quality_overlays(rt: &mut Runtime, agent: Entity, model: &mut ModelRe
         rt.store.insert(agent, q);
         if n == 1 {
             hints.push(
-                "Single-call ptc wrap detected this turn: the ptc script ran exactly one tool call. Call that tool directly instead (ptc is for enumerating/composing a dozen or more calls or dependent chains); compiled-skill invocations (skills.<name>()) are exempt. For a deferred tool, load it with tool_search(action=\"load\") first and call it directly, or read a spilled artifact with native read(blob: <uri>)."
+                "Single-call ptc wrap detected this turn: if no JS processing or compiled skill was needed, call the tool directly. For a known deferred tool use tool_search(action=\"call\", name=..., arguments={...}); for a spill use native read with the blob URI."
                     .to_owned(),
             );
         } else {
             hints.push(format!(
-                "Small-batch ptc detected this turn: the script ran only {n} sub-calls. The next time {n} independent reads/searches are needed, issue them as {n} native tool calls in ONE turn instead of wrapping them in ptc - ptc pays off only for a dozen-plus targets, JS-side filtering/aggregation, or dependent pipelines. If a ptc script must echo results into context, use tools.read (numbered lines) and text(...) so the lines actually reach you."
+                "Small-batch ptc detected this turn: the script ran only {n} sub-calls. For 1-12 independent results issue native calls in ONE turn; keep ptc for larger/unknown fan-out, JS aggregation, dependent pipelines or compiled skills."
             ));
-        }
-    }
-    // 静态单调用包装检测（探针类排除）；运行时计数已由遥测分支提醒过，不重复。
-    // 注意：这里不再有「同工具直调 ≥8 次就劝模型改用 ptc」的提示——8 个原生直调正是正确姿势，
-    // 旧提示会在模型刚正确并发读取之后立刻把它推回 ptc 包 3 个读取（实测反向恶化）。
-    if let Some(conv) = rt.store.get::<Conversation>(agent) {
-        let turn_start = conv.turns().next_back().map(|(_, t)| t.start);
-        let mut wrap_hits = 0usize;
-        let mut deferred_single_hits: Vec<String> = Vec::new();
-        for entry in conv.entries() {
-            if turn_start.is_some_and(|ts| entry.id < ts) {
-                continue;
-            }
-            if let ziagent_core::completion::Message::Assistant(a) = &entry.message {
-                for tc in a.tool_calls() {
-                    let n = tc.function.name.as_str();
-                    if n == "ptc" {
-                        // 静态单调用包装检测（运行时已提醒过的由遥测分支负责，避免重复）。
-                        // 探针类单调用（signatures()/Object.keys/tool_search/artifact recall 等只读自省）不算包装。
-                        if let Some(code) = tc.function.arguments.get("code").and_then(Value::as_str)
-                            && code.matches("tools.").count() == 1
-                            && !code.contains("mapLimit")
-                            && !code.contains("batch(")
-                            && !code.contains("for (")
-                            && !code.contains("for(")
-                            && !code.contains("while(")
-                            && !code.contains("skills.")
-                            && !code.contains("typeof tools")
-                            && !code.contains("Object.keys")
-                            && !code.contains("signatures()")
-                            && !code.contains("tools.tool_search")
-                            && !code.contains("tools.artifact")
-                        {
-                            wrap_hits += 1;
-                            // 延迟工具（readArtifact/web_search/vcs...）的单调用包装：单独点名。
-                            const DEFERRED: [&str; 12] = [
-                                "tools.readArtifact",
-                                "tools.readArtifactText",
-                                "tools.web_search",
-                                "tools.web_fetch",
-                                "tools.arxiv_search",
-                                "tools.code_nav",
-                                "tools.vcs",
-                                "tools.memory",
-                                "tools.verify",
-                                "tools.schedules",
-                                "tools.desktop_screenshot",
-                                "tools.evolve",
-                            ];
-                            if let Some(found) = DEFERRED.iter().find(|d| code.contains(**d)) {
-                                deferred_single_hits.push((*found).trim_start_matches("tools.").to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if !deferred_single_hits.is_empty() {
-            deferred_single_hits.sort();
-            deferred_single_hits.dedup();
-            hints.push(format!(
-                "Deferred-tool ptc wrap: `{}` is a deferred tool. Load it with tool_search(action=\"load\", name=\"{}\") and call it directly; if you only need a spilled artifact, read it natively with read(blob: <uri>). Batch auto-activation is for real fan-out scripts, not one-off calls.",
-                deferred_single_hits[0], deferred_single_hits[0]
-            ));
-        } else if wrap_hits > 0 && !(tel.last_ptc_subcalls == 1 && tel.last_ptc_subcalls_batch == tel.tool_batches) {
-            hints.push(
-                "Single-call ptc wrap detected this turn: a ptc script wrapped exactly one tool call. Call that tool directly instead (ptc is for enumerating/composing 8+ calls or dependent chains); compiled-skill invocations (skills.<name>()) are exempt."
-                    .to_owned(),
-            );
         }
     }
     if rt.store.has::<SpawnedBy>(agent) {

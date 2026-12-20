@@ -67,6 +67,12 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# WIL level 3 embeds absolute NuGet header paths via __FILE__. Keep line
+# diagnostics without local file names in the release WebView plugin.
+if(TARGET webview_windows_plugin)
+  target_compile_definitions(webview_windows_plugin PRIVATE
+    "$<$<CONFIG:Release>:RESULT_DIAGNOSTICS_LEVEL=2>")
+endif()
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

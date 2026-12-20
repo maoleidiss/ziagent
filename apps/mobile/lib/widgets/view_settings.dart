@@ -171,7 +171,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
           ('chatModel', 'bubble', '模型与对话', st.modelAdmin.defaultModel.isNotEmpty ? ziShortModelId(st.modelAdmin.defaultModel) : (st.selectedEffort?.toUpperCase() ?? '默认'), highlightSection == 'chatModel'),
           ('archived', 'archive', '归档会话', st.archivedSessions.isEmpty ? '管理归档' : '${st.archivedSessions.length} 条', highlightSection == 'archived'),
           ('profile', 'users', '个人资料', st.profile.nickname, highlightSection == 'profile'),
-          ('about', 'wrench', '保活与关于', 'v1.24.0', highlightSection == 'about'),
+          ('about', 'wrench', '保活与关于', 'v1.25.0', highlightSection == 'about'),
         ]),
       ],
     );
@@ -709,20 +709,20 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
         ]),
         const SizedBox(height: 14),
         _cardBox(p, title: '上下文窗口与自动压缩策略', children: [
-          _kvRow('自动摘要触发', '$sumPct%', p),
+          _kvRow('窗口使用达到此比例时摘要', '$sumPct%', p),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final pct in const [60, 75, 85, 90, 95, 100])
+            for (final pct in const [60, 75, 78, 85, 90, 95, 100])
               _tagPill('$pct%', sumPct == pct ? p.brandSoft : p.surface, sumPct == pct ? p.brand : p.fgSecondary,
                   border: sumPct == pct ? p.brandRing : p.borderSubtle,
                   onTap: () => unawaited(notifier.updateModelPolicy(compactionSummaryPercent: pct, toast: '压缩触发阈值已设为 $pct%'))),
           ]),
           const SizedBox(height: 10),
-          _kvRow('压缩保留尾比', '$keepPct%', p),
+          _kvRow('摘要后保留近期原文的目标比例', '$keepPct%', p),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final kp in const [5, 8, 10, 15, 20])
+            for (final kp in const [1, 5, 8, 10, 15, 20, 25, 30, 35, 40])
               _tagPill('$kp%', keepPct == kp ? p.brandSoft : p.surface, keepPct == kp ? p.brand : p.fgSecondary,
                   border: keepPct == kp ? p.brandRing : p.borderSubtle,
-                  onTap: () => unawaited(notifier.updateModelPolicy(compactionKeepPercent: kp, toast: '压缩保留尾比已设为 $kp%'))),
+                  onTap: () => unawaited(notifier.updateModelPolicy(compactionKeepPercent: kp, toast: '近期原文保留目标已设为 $kp%'))),
           ]),
           const SizedBox(height: 10),
           _kvRow('默认上下文窗口', ziFormatCompactTokenCount(ctxWin), p),
@@ -860,7 +860,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
   List<Widget> _buildAboutSection(ZiMobilePalette p) => [
         _cardBox(p, title: '应用版本与架构', children: [
           _kvRow('应用名称', 'ZiAgent Mobile', p),
-          _kvRow('应用版本', 'v1.24.0', p),
+          _kvRow('应用版本', 'v1.25.0', p),
           _kvRow('目标平台', 'Android 17 (API 37) / iOS 就绪', p),
           _kvRow('传输内核', '单栈 iroh 1.6 E2EE QUIC', p),
         ]),

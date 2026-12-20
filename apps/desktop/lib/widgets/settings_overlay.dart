@@ -1242,7 +1242,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
         const SizedBox(height: 28),
         Text(ZiStrings.tr(lang, 'updates.group.notes'), style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.ink)),
         const SizedBox(height: 10),
-        for (final code in const ['v0460', 'v0450', 'v0448', 'v0447', 'v0446', 'v0445', 'v0444', 'v0443', 'v0442', 'v0441', 'v0440']) _buildUpdateNoteCard(code, p, lang),
+        for (final code in const ['v0470', 'v0460', 'v0450', 'v0448', 'v0447', 'v0446', 'v0445', 'v0444', 'v0443', 'v0442', 'v0441', 'v0440']) _buildUpdateNoteCard(code, p, lang),
       ],
     );
   }

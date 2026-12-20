@@ -89,9 +89,19 @@ if (-not $SkipDesktopBuild) {
         if (-not $Development) { $daemonArgs += '--release' }
         if ($Offline) { $daemonArgs += '--offline' }
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        $savedCFlags = $env:CFLAGS_x86_64_pc_windows_msvc
+        $savedEscape = $env:CC_SHELL_ESCAPED_FLAGS
         try {
+            if (-not $Development) {
+                # Rust remapping does not cover C assertions in QuickJS. Keep
+                # assertions enabled and map the source location at compile time.
+                $env:CC_SHELL_ESCAPED_FLAGS = '1'
+                $env:CFLAGS_x86_64_pc_windows_msvc = "$savedCFlags /experimental:deterministic `"/pathmap:$projectRoot=src`""
+            }
             & cargo @daemonArgs
         } finally {
+            $env:CFLAGS_x86_64_pc_windows_msvc = $savedCFlags
+            $env:CC_SHELL_ESCAPED_FLAGS = $savedEscape
             $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
         }
         if ($LASTEXITCODE -ne 0) { throw 'ziagent-daemon build failed' }
@@ -109,7 +119,7 @@ if (-not $SkipDesktopBuild) {
     if (-not $flutterCmd) { throw 'Flutter SDK not found in PATH, FLUTTER_HOME, or FLUTTER_ROOT' }
     $flutterMode = if ($Development) { '--debug' } else { '--release' }
     $flutterArgs = @('build', 'windows', $flutterMode)
-    if ($Offline -and (Test-Path -LiteralPath (Join-Path $desktopRoot '.dart_tool/package_config.json'))) { $flutterArgs += '--no-pub' }
+    if ($Development -and $Offline -and (Test-Path -LiteralPath (Join-Path $desktopRoot '.dart_tool/package_config.json'))) { $flutterArgs += '--no-pub' }
     # Bypass WindowsApps\pwsh.exe app-exec alias that fails with os error 5 in restricted child processes.
     $savedPath = $env:PATH
     if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
@@ -117,9 +127,20 @@ if (-not $SkipDesktopBuild) {
     }
     Push-Location $desktopRoot
     try {
-        if (-not $Development) { $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31 }
-        & $flutterCmd @flutterArgs
-        if ($LASTEXITCODE -ne 0) { throw 'ZiAgent Desktop Flutter build failed' }
+        if ($Development) {
+            & $flutterCmd @flutterArgs
+            if ($LASTEXITCODE -ne 0) { throw 'ZiAgent Desktop Flutter build failed' }
+        } else {
+            $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+            $pub = @('pub', 'get')
+            if ($Offline) { $pub += '--offline' }
+            & $flutterCmd @pub
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency resolution failed' }
+            . (Join-Path $PSScriptRoot 'flutter-release.ps1')
+            Invoke-ReleaseFlutter $flutterCmd $flutterArgs
+            $aot = Join-Path $desktopRoot 'build/windows/x64/runner/Release/data/app.so'
+            Assert-ReleaseBytes ([IO.File]::ReadAllBytes($aot)) 'app.so' $projectRoot
+        }
     } finally {
         $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
         $env:PATH = $savedPath

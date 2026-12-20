@@ -98,15 +98,31 @@ function Test-BlockedPath([string]$rel) {
     return $false
 }
 
+# Keep this explicit: a dirty build directory is not a release manifest.
+$allowed = @('ziagent_desktop.exe', 'flutter_windows.dll', 'desktop_drop_plugin.dll',
+    'file_selector_windows_plugin.dll', 'irondash_engine_context_plugin.dll', 'native_assets.json',
+    'super_native_extensions_plugin.dll', 'super_native_extensions.dll', 'url_launcher_windows_plugin.dll',
+    'webview_windows_plugin.dll', 'WebView2Loader.dll', 'data\app.so', 'data\icudtl.dat',
+    'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\FontManifest.json',
+    'data\flutter_assets\NativeAssetsManifest.json', 'data\flutter_assets\NOTICES.Z',
+    'data\flutter_assets\assets\images\c2.webp', 'data\flutter_assets\assets\images\ziagent-app.png',
+    'data\flutter_assets\packages\material_ui\shaders\ink_sparkle.frag',
+    'data\flutter_assets\shaders\aurora_desk.frag', 'data\flutter_assets\shaders\ink_sparkle.frag',
+    'data\flutter_assets\shaders\stretch_effect.frag')
 $copied = New-Object System.Collections.Generic.List[object]
-Get-ChildItem -LiteralPath $releaseDir -Recurse -File | ForEach-Object {
-    $rel = $_.FullName.Substring($releaseDir.Length + 1)
-    if (Test-BlockedPath $rel) { Write-Host "Setup payload skipped blocked artifact: $rel"; return }
-    # Stage each runtime DLL exactly once, from the matching redistributable set below.
-    if ($crtDlls.Name -contains $rel -or $rel -eq 'ziagent-daemon.exe') { return }
+foreach ($rel in $allowed) {
+    $source = Join-Path $releaseDir $rel
+    if (!(Test-Path -LiteralPath $source -PathType Leaf) -or (Test-BlockedPath $rel)) { throw "Invalid or missing release file: $rel" }
+    $node = Get-Item -LiteralPath $source
+    while ($node) {
+        if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked release file: $rel" }
+        if ($node.FullName -eq $releaseDir) { break }
+        $node = if ($node -is [IO.FileInfo]) { $node.Directory } else { $node.Parent }
+    }
+    if (!$node) { throw "Outside release directory: $rel" }
     $dest = Join-Path $payloadDir $rel
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
-    Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+    Copy-Item -LiteralPath $source -Destination $dest -Force
     $copied.Add([pscustomobject]@{ path = $rel; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() })
 }
 foreach ($dll in $crtDlls) {
@@ -129,21 +145,12 @@ foreach ($legal in @('LICENSE.md', 'THIRD_PARTY_NOTICES.md')) {
 # (Literal filenames such as 'provider_secrets.json' appear in ordinary application strings;
 # the file whitelist above already guarantees no such file can be packaged.)
 $problems = New-Object System.Collections.Generic.List[string]
-$personal = @($env:USERNAME, $env:USERPROFILE, $env:COMPUTERNAME) | Where-Object { $_ -and $_.Length -gt 2 } | Select-Object -Unique
-$scanExtensions = @('.exe', '.dll', '.so', '.dat', '.bin', '.json')
+. (Join-Path $PSScriptRoot 'flutter-release.ps1')
 foreach ($entry in $copied) {
     if (Test-BlockedPath $entry.path) { $problems.Add("blocked artifact: $($entry.path)"); continue }
     $full = Join-Path $payloadDir $entry.path
-    if ($scanExtensions -contains ([IO.Path]::GetExtension($entry.path).ToLowerInvariant())) {
-        $bytes = [IO.File]::ReadAllBytes($full)
-        $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-        $uni = [Text.Encoding]::Unicode.GetString($bytes)
-        foreach ($p in $personal) {
-            if ($ascii.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $uni.IndexOf($p, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                $problems.Add("personal marker '$p' in $($entry.path)")
-            }
-        }
-    }
+    try { Assert-ReleaseBytes ([IO.File]::ReadAllBytes($full)) $entry.path $projectRoot }
+    catch { $problems.Add($_.Exception.Message) }
 }
 if ($problems.Count -gt 0) {
     Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue

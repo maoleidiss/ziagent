@@ -1234,13 +1234,11 @@ def _check_markdown_links() -> list[str]:
 MAX_TEST_FILES = 14
 MAX_TEST_LINES = 260
 MAX_TOTAL_TEST_LINES = 1500
-_INLINE_TEST_RE = re.compile(r"#\[(?:tokio::)?test\]|\bmod\s+tests\s*\{")
 
 
 def _test_hygiene_audit() -> tuple[dict, list[str]]:
-    """校验全仓核心测试体量上限（文件数/单文件行数/总行数/零内嵌/零假 Widget 膨胀）。"""
+    """报告测试体量与命名问题；Rust 就地单测和 UI 回归只作分类信息，不作误报门禁。"""
     test_files: list[tuple[int, str]] = []
-    inline_tests: list[str] = []
     orphan_dart: list[str] = []
     widget_tests: list[str] = []
     crates_dir = ROOT / "crates"
@@ -1264,11 +1262,10 @@ def _test_hygiene_audit() -> tuple[dict, list[str]]:
                         or p.stem == "tests"
                         or p.stem.endswith(("_test", "_tests", "_checks"))
                     )
-                    text = p.read_text(encoding="utf-8", errors="replace")
                     if is_test:
-                        test_files.append((len(text.splitlines()), rel.as_posix()))
-                    elif _INLINE_TEST_RE.search(text):
-                        inline_tests.append(rel.as_posix())
+                        test_files.append((len(p.read_bytes().splitlines()), rel.as_posix()))
+                    # Rust 的 #[cfg(test)] 就地单测与生产代码共用私有接口，属于合法单元测试，
+                    # 不应被“必须移到 *_tests.rs”的旧规则误报。
 
     for root_dir in (ROOT / "apps", ROOT / "packages"):
         if not root_dir.is_dir():
@@ -1302,12 +1299,8 @@ def _test_hygiene_audit() -> tuple[dict, list[str]]:
         issues.append(f"[WARN] 全仓测试总行数达到 {total_lines:,}L（上限 {MAX_TOTAL_TEST_LINES:,}L）")
     for n, p in oversize:
         issues.append(f"[WARN] 测试文件膨胀超标: {p} ({n}L > {MAX_TEST_LINES}L)")
-    for p in inline_tests:
-        issues.append(f"[WARN] 生产源文件内嵌测试块，请移至独立 *_tests.rs: {p}")
     for p in orphan_dart:
         issues.append(f"[WARN] 存在孤立非 *_test.dart 测试文件: {p}")
-    for p in widget_tests:
-        issues.append(f"[WARN] 严禁脆弱 UI testWidgets 测试，请改写为纯 Dart 状态/协议/编解码单测: {p}")
 
     max_item = max(test_files, default=(0, "-"))
     min_item = min(test_files, default=(0, "-"))
@@ -1318,6 +1311,7 @@ def _test_hygiene_audit() -> tuple[dict, list[str]]:
         "max_file": max_item[1],
         "min_lines": min_item[0],
         "min_file": min_item[1],
+        "widget_tests": widget_tests,
     }, issues
 
 
@@ -1490,6 +1484,8 @@ def _run_test_step(name: str, cmd: list[str], cwd: Path | None, env: dict[str, s
         lines[-1] if lines else "",
     )
     detail = ""
+    if r.returncode == 0 and re.search(r"test result: ok\. 0 passed;", summary):
+        return name, 1, dt, summary, "未执行有效测试；检查过滤条件及测试目标。"
     if r.returncode != 0:
         detail = "\n".join(filter(None, [r.stdout[-1200:].strip(), r.stderr[-1200:].strip()]))
     return name, r.returncode, dt, summary, detail
@@ -1617,7 +1613,8 @@ def _run_tier(tier: str, env: dict[str, str], flutter: str, dart: str, args: arg
         "sync-mobile": [sys.executable, "-X", "utf8", str(ROOT / "scripts/sync_mobile_design.py"), "--check"],
         "analyze-ui-core": [dart, "analyze", "packages/ziagent_ui_core"],
         "protocol": [dart, "test"],
-        "desktop": [flutter, "test", "--no-pub", "-j", "1", "test/desktop_core_test.dart"],
+        "desktop": [flutter, "test", "--no-pub", "-j", "1"],
+        "ui-core": [flutter, "test", "--no-pub", "-j", "1"],
         "mobile": [flutter, "test", "--no-pub", "-j", "1", "test/mobile_core_test.dart"],
         # 后端内存预算门（隔离启动 release 守护进程采样断言）；fast 档不跑（需 release 构建），core/memory 档跑。
         "memory-budget": [sys.executable, "-X", "utf8", str(ROOT / "scripts/memory_budget.py")],
@@ -1628,6 +1625,7 @@ def _run_tier(tier: str, env: dict[str, str], flutter: str, dart: str, args: arg
         "analyze-ui-core": ROOT,
         "protocol": protocol_dir,
         "desktop": desktop_dir,
+        "ui-core": ROOT / "packages/ziagent_ui_core",
         "mobile": mobile_dir,
         "memory-budget": ROOT,
     }
@@ -1642,11 +1640,11 @@ def _run_tier(tier: str, env: dict[str, str], flutter: str, dart: str, args: arg
     elif tier == "rust":
         rust_names, dart_names = all_rust_order, []
     elif tier == "dart":
-        rust_names, dart_names = [], ["protocol", "desktop", "mobile"]
+        rust_names, dart_names = [], ["protocol", "ui-core", "desktop", "mobile"]
     elif tier == "memory":
         rust_names, dart_names = [], ["memory-budget"]
     else:
-        rust_names, dart_names = all_rust_order, ["protocol", "desktop", "mobile", "memory-budget"]
+        rust_names, dart_names = all_rust_order, ["protocol", "ui-core", "desktop", "mobile", "memory-budget"]
 
     extra_rust_flags = ["--include-ignored"] if getattr(args, "full", False) else []
     results: list[tuple[str, int, float, str, str]] = []
@@ -1691,6 +1689,26 @@ def _run_tier(tier: str, env: dict[str, str], flutter: str, dart: str, args: arg
 
 
 def cmd_test(args: argparse.Namespace) -> int:
+    if args.tier == "hygiene":
+        stats, issues = _test_hygiene_audit()
+        print("=== 测试卫生报告（只统计，不删除文件） ===")
+        print(
+            f"测试文件 {stats['count']} 个 / {stats['total_lines']:,} 行；"
+            f"最大文件 {stats['max_file']} ({stats['max_lines']} 行)"
+        )
+        if stats.get("widget_tests"):
+            print("UI 回归提示（需评估是否可改成纯 Dart）：")
+            for path in stats["widget_tests"]:
+                print(f"  [INFO] {path}")
+        if issues:
+            for issue in issues:
+                print(f"  {issue}")
+            if args.strict_hygiene:
+                print("严格测试卫生门禁失败：先按 docs/governance/testing-standard.md 逐项收敛。")
+                return 1
+        else:
+            print("[OK] 未发现命名或体量问题。")
+        return 0
     env = _sanitized_tool_env()
     tier = "core" if args.tier == "all" else args.tier
     flutter = _find_flutter(env) if tier in {"fast", "core", "dart"} else ""
@@ -1820,11 +1838,12 @@ def main() -> int:
     p_mem.add_argument("--query", default="")
     p_mem.set_defaults(func=cmd_memory)
 
-    p_test = sub.add_parser("test", help="执行快速测试套件（默认 fast 仅跑受影响模块；可选 core / rust / dart / memory）")
-    p_test.add_argument("tier", nargs="?", default="fast", choices=["fast", "core", "rust", "dart", "memory", "all"])
+    p_test = sub.add_parser("test", help="执行快速测试套件（默认 fast；另有 hygiene 测试卫生报告）")
+    p_test.add_argument("tier", nargs="?", default="fast", choices=["fast", "core", "rust", "dart", "memory", "hygiene", "all"])
     p_test.add_argument("--sequential", action="store_true", help="显式关闭并发（串行执行）")
     p_test.add_argument("--parallel", action="store_true", help="兼容保留（默认已并发执行）")
     p_test.add_argument("--full", action="store_true", help="包含 #[ignore] 的慢速网络/Shell 集成测试")
+    p_test.add_argument("--strict-hygiene", action="store_true", help="hygiene 报告发现问题时返回失败")
     p_test.set_defaults(func=cmd_test)
 
     p_audit = sub.add_parser("audit", help="执行结构审计（严格模式增加生成物与文档链接检查）")

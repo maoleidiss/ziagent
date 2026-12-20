@@ -1279,7 +1279,7 @@ class _ZiSidebarState extends ConsumerState<ZiSidebar> {
         onTap: () {
           _closeSessionMenu();
           notifier.openExistingSession(
-            sessionId: entry.isOpen ? entry.sessionId : null,
+            sessionId: entry.sessionId,
             workspace: entry.workspace.isNotEmpty ? entry.workspace : null,
             resumeName: entry.name,
             sessionDir: entry.sessionDir.isNotEmpty ? entry.sessionDir : null,

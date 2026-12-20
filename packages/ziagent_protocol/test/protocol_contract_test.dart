@@ -5,6 +5,20 @@ import 'package:test/test.dart';
 import 'package:ziagent_protocol/ziagent_protocol.dart';
 
 void main() {
+  test('trigger and retained share are independent in snapshots and deltas', () {
+    for (final trigger in [59, 60, 78, 90, 95, 100, 120]) {
+      for (final keep in [0, 1, 5, 8, 25, 40, 41]) {
+        final fields = {'compaction_summary_percent': trigger, 'compaction_keep_percent': keep};
+        final snap = SessionStateView.fromFullView(fields);
+        final delta = SessionStateView.fromFullView({}).applyDelta(fields);
+        for (final view in [snap, delta]) {
+          expect(view.compactionSummaryPercent, trigger.clamp(60, 100));
+          expect(view.compactionKeepPercent, keep.clamp(1, 40));
+        }
+      }
+    }
+  });
+
   test('SessionStateView snapshot + PROTOCOL-CONTRACT delta parity, O(1) item reuse & null clear', () {
     final contractFile = File('../../docs/generated/PROTOCOL-CONTRACT.json');
     final syncedFromContract = contractFile.existsSync()

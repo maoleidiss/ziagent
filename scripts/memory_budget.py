@@ -33,7 +33,7 @@ DUMMY_ENDPOINT = "http://127.0.0.1:9/v1"
 
 # ---- 预算（MB）----
 BUDGET_WS_MB = 32.0        # 空闲工作集上限
-BUDGET_PRIV_MB = 100.0     # 私有提交（PagefileUsage）上限
+BUDGET_PRIV_MB = 100.0     # 私有提交（PrivateUsage）上限
 BUDGET_PEAK_MB = 80.0      # 峰值工作集上限
 BUDGET_GROWTH_MB = 8.0     # 两次采样间工作集增长上限（泄漏形状信号）
 
@@ -50,24 +50,27 @@ class _PMC(ctypes.Structure):
         ("quota_nonpaged", ctypes.c_size_t),
         ("pagefile", ctypes.c_size_t),
         ("peak_pagefile", ctypes.c_size_t),
+        ("private_usage", ctypes.c_size_t),
     ]
 
 
 def _sample(pid: int) -> dict[str, float] | None:
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None
     try:
         mc = _PMC()
         mc.cb = ctypes.sizeof(mc)
-        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(mc), mc.cb):
+        if not psapi.GetProcessMemoryInfo(ctypes.c_void_p(handle), ctypes.byref(mc), mc.cb):
             return None
         mb = 1024 * 1024
-        return {"ws": mc.ws / mb, "priv": mc.pagefile / mb, "peak": mc.peak_ws / mb}
+        return {"ws": mc.ws / mb, "priv": mc.private_usage / mb,
+                "peak": mc.peak_ws / mb, "peak_priv": mc.peak_pagefile / mb}
     finally:
-        kernel32.CloseHandle(handle)
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
 def _patch_endpoint(obj: object) -> None:
@@ -87,9 +90,7 @@ def _prepare_config(dst: Path) -> None:
     env_cfg = os.environ.get("ZIAGENT_BUDGET_CONFIG", "")
     if env_cfg:
         candidates.append(Path(env_cfg))
-    user_cfg = Path(os.environ.get("USERPROFILE", "")) / ".ziagent" / "config.json"
-    if str(user_cfg):
-        candidates.append(user_cfg)
+    # 默认只使用版本库样例，避免把用户凭据和供应商配置带入临时目录或采样结果。
     candidates.append(ROOT / "config.example.json")
     for cand in candidates:
         if cand.is_file():
@@ -97,7 +98,7 @@ def _prepare_config(dst: Path) -> None:
             _patch_endpoint(data)
             dst.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             return
-    raise FileNotFoundError("找不到可用配置（用户 config.json / config.example.json 均缺失）")
+    raise FileNotFoundError("缺少 config.example.json 或指定的基准配置")
 
 
 def _ensure_binary(requested: str, no_build: bool) -> Path:
@@ -153,6 +154,9 @@ def main() -> int:
         env["USERPROFILE"] = str(home)
         env.pop("HOME", None)
         env["ZIAGENT_API_KEY"] = "dummy-memory-budget"
+        # Match the desktop launcher (workbench_state.dart): a smaller initial
+        # arena avoids the 1 GiB reservation metadata; it can still grow.
+        env.setdefault("MIMALLOC_ARENA_RESERVE", "64MiB")
         proc = subprocess.Popen(
             [str(binary), "--workspace", str(workspace), "--config", str(config),
              "--local-dir", str(local_dir), "--instance", f"membudget-{os.getpid()}"],
@@ -177,7 +181,8 @@ def main() -> int:
             print("[memory-budget] SETUP FAIL: 采样失败（进程句柄不可用）")
             return 2
 
-        fmt = lambda s: f"WS={s['ws']:.1f}MB Priv={s['priv']:.1f}MB PeakWS={s['peak']:.1f}MB"
+        fmt = lambda s: (f"WS={s['ws']:.1f}MiB Priv={s['priv']:.1f}MiB "
+                         f"PeakWS={s['peak']:.1f}MiB PeakPriv={s['peak_priv']:.1f}MiB")
         print(f"[memory-budget] sample1(+{args.settle_secs:.0f}s) {fmt(s1)}")
         print(f"[memory-budget] sample2(+{args.settle_secs + args.gap_secs:.0f}s) {fmt(s2)}")
 

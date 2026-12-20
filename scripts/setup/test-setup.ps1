@@ -57,6 +57,12 @@ try {
     $v1 = Build-Stub '1.0.0' 'old.dll'
     $v2 = Build-Stub '1.1.0' 'new.dll'
     $unsafe = Build-Stub '1.2.0' 'Workspaces\example\user.txt'
+    Run-Stub $v1 -Dir (Join-Path $root '%ZIAGENT_TEST_UNSET_DIR%\app') -ExpectFailure
+    $unicodeDir = Join-Path $root ([string][char]0x65b0 + [char]0x673a + ' app')
+    Run-Stub $v1 -Dir $unicodeDir
+    Assert (Test-Path (Join-Path $unicodeDir 'ziagent_desktop.exe')) 'Unicode destination failed'
+    Run-Stub $v1 -Dir $unicodeDir -Uninstall
+    Write-Host 'PASS: Unicode destination and missing environment variable'
     Run-Stub $unsafe -ExpectFailure
     Assert (!(Test-Path $workspace) -and !(Test-Path $marker)) 'Unsafe payload was accepted'
     Put $desktop 'unowned'

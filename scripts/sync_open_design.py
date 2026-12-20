@@ -113,9 +113,9 @@ EXTRA_I18N = {
         "models.compact.groupTitle": "上下文与压缩策略",
         "models.compact.savedToast": "全局压缩策略已保存（{summary}% / 保留 {keep}%）",
         "models.compact.summaryLabel": "自动摘要压缩阈值",
-        "models.compact.summaryDesc": "自动压缩默认强制开启；达到该比例时合并摘要较早对话（60%–100%）",
+        "models.compact.summaryDesc": "上下文用量达到窗口的这个比例时，自动摘要较早的对话（60%–100%）",
         "models.compact.keepLabel": "保留最近上下文比例",
-        "models.compact.keepDesc": "摘要后保留最近对话的窗口占比（1%–40%）",
+        "models.compact.keepDesc": "摘要后给模型保留近期原文的目标窗口占比（1%–40%）。越高保留越多，也越快再次压缩；不删除本地历史。",
         "models.contextLimit.globalLabel": "全局默认上下文窗口",
         "models.contextLimit.globalDescDefault": "当前全局默认：{limit}（作为兜底默认值；若在下方供应商中为单模型独立配置了上下文长度，则以单模型配置为准）",
         "models.contextLimit.globalDescModel": "当前全局默认：{limit} · 当前模型「{model}」已独立配置为 {modelLimit}（单模型优先级更高）",
@@ -309,9 +309,9 @@ EXTRA_I18N = {
         "models.compact.groupTitle": "Context & Compaction",
         "models.compact.savedToast": "Saved global compaction policy ({summary}% / keep {keep}%)",
         "models.compact.summaryLabel": "Auto-Summary Threshold",
-        "models.compact.summaryDesc": "Always-on auto-compaction summarizes older turns at this usage (60%–100%)",
+        "models.compact.summaryDesc": "Summarize older turns when context usage reaches this share of the window (60%–100%).",
         "models.compact.keepLabel": "Recent Context Retained",
-        "models.compact.keepDesc": "Percentage of context window kept verbatim after compaction (1%–40%)",
+        "models.compact.keepDesc": "Target share for recent verbatim turns after summarizing (1%–40%). Higher keeps more but fills the window sooner. Local history is unchanged.",
         "models.contextLimit.globalLabel": "Global Default Context Window",
         "models.contextLimit.globalDescDefault": "Global default: {limit} (fallback; per-model Context Length in Model Providers takes higher priority)",
         "models.contextLimit.globalDescModel": "Global default: {limit} · Active model \"{model}\" overrides with {modelLimit} (per-model priority)",
@@ -512,6 +512,9 @@ OVERRIDE_I18N = {
         "guide.task": "3  回到对话，选择工作目录，试着说“只读查看这个项目，告诉我如何启动”。以后可在设置 → 模型中修改。",
         "guide.skip": "跳过，稍后配置",
         "guide.start": "开始对话",
+        "updates.note.v0470.title": "v0.47.0 · 长会话历史与任务续接 (Git: 1f80f2b)",
+        "updates.note.v0470.date": "2026-12-20",
+        "updates.note.v0470.items": "长会话上翻不再被流式刷新截断；反复压缩后仍能回看早期输入和回复，长消息可打开全文。|分开设置摘要触发与原文保留比例，更新策略后清理旧预摘要。|历史会话点击立即选中，减少重复索引写入，完善新电脑安装提示。",
         "updates.note.v0460.title": "v0.46.0 · 模型接入与稳定性 (Git: 2f748a4)",
         "updates.note.v0460.date": "2026-12-20",
         "updates.note.v0460.items": "首次启动可直接配置模型，也可跳过。安装和卸载保留工作区。|修复并行任务覆盖计划、连续断流重试和多窗口过期订阅。|网页预览超时可改用浏览器，手机返回前台补齐当前会话。",
@@ -536,8 +539,8 @@ OVERRIDE_I18N = {
         "updates.note.v0440.title": "v0.44.0 · 重连只补变化，多窗口共享草稿 (Git: 95ace31)",
         "updates.note.v0440.date": "2026-12-19",
         "updates.note.v0440.items": "配合手机 v1.22.0：首次保存可见历史后，重连批量核对版本，只补新增、变化或未完成的记录。|同一会话的窗口同步输入和附件增删。历史列表按需绘制，改名立即显示，保存失败自动回退。|稍向上滚动即可返回底部。预览默认放在当前窗口最右侧，多个窗口不再分别打开同一条指令。|长任务中的代理可以自动压缩上下文，完成的会话代理可继续复用。",
-        "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
-        "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
+        "updates.buildMac": "v0.47.0 · Build 2026.12.20 · macOS arm64",
+        "updates.buildWin": "v0.47.0 · Build 2026.12.20 · Windows x64",
         "updates.availableBadge": "发现补丁版本 v0.28.1",
         "updates.readyDesc": "v0.28.1 补丁更新包已校验完成，重启后将保留当前打开的所有会话与草稿。",
         "updates.restartedToast": "已模拟完成更新并载入 v0.28.1",
@@ -613,6 +616,9 @@ OVERRIDE_I18N = {
         "guide.task": "3  Return to chat, choose a workspace and try “Read this project without changing it. How do I run it?” You can change this later in Settings → Models.",
         "guide.skip": "Skip for now",
         "guide.start": "Start chatting",
+        "updates.note.v0470.title": "v0.47.0 · History and task continuity (Git: 1f80f2b)",
+        "updates.note.v0470.date": "2026-12-20",
+        "updates.note.v0470.items": "Keep paged history during streaming, recover earlier turns after repeated compaction and open full messages.|Separate trigger and retention settings; discard stale speculative summaries.|Select history tabs immediately, skip redundant index writes and improve setup diagnostics.",
         "updates.note.v0460.title": "v0.46.0 · Model setup and reliability (Git: 2f748a4)",
         "updates.note.v0460.date": "2026-12-20",
         "updates.note.v0460.items": "Connect a model on first launch or skip. Setup and uninstall keep workspaces intact.|Fix workers replacing plans, repeated stream interruptions and stale subscriptions across windows.|Open a stalled preview in your browser. Mobile catches up on resume.",
@@ -637,8 +643,8 @@ OVERRIDE_I18N = {
         "updates.note.v0440.title": "v0.44.0 · Faster reconnects and shared drafts (Git: 95ace31)",
         "updates.note.v0440.date": "2026-12-19",
         "updates.note.v0440.items": "Pair with Mobile v1.22.0. After the first history sync, reconnection checks versions in batches and fetches only new, changed or incomplete sessions.|Windows on the same session share text and attachment edits. History renders on demand, and renames appear immediately with rollback on failure.|Scroll up slightly to reveal the jump button. Previews open at the far right, with one window handling each request.|Agents can compact context during long tasks. Session agents can continue after handing off a result.",
-        "updates.buildMac": "v0.46.0 · Build 2026.12.20 · macOS arm64",
-        "updates.buildWin": "v0.46.0 · Build 2026.12.20 · Windows x64",
+        "updates.buildMac": "v0.47.0 · Build 2026.12.20 · macOS arm64",
+        "updates.buildWin": "v0.47.0 · Build 2026.12.20 · Windows x64",
         "updates.availableBadge": "v0.28.1 patch available",
         "updates.readyDesc": "v0.28.1 patch verified and staged. All open tabs and unsent drafts will be restored on restart.",
         "updates.restartedToast": "Simulated restart complete — now on v0.28.1",
@@ -1365,7 +1371,7 @@ def render_icons_dart(icon_map: dict[str, str], source_label: str) -> str:
     return "\n".join(lines)
 
 
-DYNAMIC_I18N_PREFIXES = ("settings.nav.", "theme.preset.", "updates.note.v044", "updates.note.v045", "updates.note.v046", "composer.addMode.", "composer.cmd.", "composer.slashHint")
+DYNAMIC_I18N_PREFIXES = ("settings.nav.", "theme.preset.", "updates.note.v", "composer.addMode.", "composer.cmd.", "composer.slashHint")
 
 
 def prune_unused_i18n(dicts: dict[str, dict[str, str]]) -> tuple[dict[str, dict[str, str]], int]:

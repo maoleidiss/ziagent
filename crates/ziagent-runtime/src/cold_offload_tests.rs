@@ -319,7 +319,7 @@ fn tool_text_between_2_and_4_kib_offloads_and_hydrates() {
     assert!(freed >= COLD_TEXT_THRESHOLD, "freed={freed}");
     assert_eq!(store.resource::<ColdOffloadIndex>().len(), 1);
 
-    let mut view = store.get::<AgentConversation>(agent).unwrap().0.request_view();
+    let view = store.get::<AgentConversation>(agent).unwrap().0.request_view();
     match &*view.messages()[1] {
         Message::User { content } => match &content[0] {
             UserContent::ToolResult(tr) => match &tr.content[0] {
@@ -333,15 +333,19 @@ fn tool_text_between_2_and_4_kib_offloads_and_hydrates() {
         other => panic!("expected user message, got {other:?}"),
     }
 
-    hydrate_request_view(&store, agent, &mut view);
-    match &*view.messages()[1] {
-        Message::User { content } => match &content[0] {
-            UserContent::ToolResult(tr) => match &tr.content[0] {
-                ToolResultContent::Text(t) => assert_eq!(t.text, text),
-                other => panic!("expected tool text, got {other:?}"),
-            },
-            other => panic!("expected tool result, got {other:?}"),
-        },
-        other => panic!("expected user message, got {other:?}"),
+    let mut bytes = 0;
+    for _ in 0..3 {
+        let mut view = store.get::<AgentConversation>(agent).unwrap().0.request_view();
+        hydrate_request_view(&store, agent, &mut view);
+        let Message::User { content } = &*view.messages()[1] else { panic!("missing tool turn") };
+        let UserContent::ToolResult(tr) = &content[0] else { panic!("missing tool output") };
+        let restored = tr.content[0].as_text().unwrap();
+        assert_eq!(restored, text);
+        bytes += restored.len();
     }
+    let resident = store.get::<AgentConversation>(agent).unwrap();
+    let Message::User { content } = &*resident.messages()[1] else { panic!("missing tool turn") };
+    let UserContent::ToolResult(tr) = &content[0] else { panic!("missing tool output") };
+    assert!(is_cold_text_placeholder(tr.content[0].as_text().unwrap()));
+    eprintln!("cold tool: source={} offloaded={freed} hydrated={bytes}", text.len());
 }

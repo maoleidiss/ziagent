@@ -83,6 +83,13 @@ class _PureStateNotifier extends WorkbenchNotifier {
   WorkbenchState build() => _initial;
   @override
   Directory? resolveDraftsDir() => draftsDir;
+  void bumpRevisionForTest(String sid) {
+    final cur = state.sessions[sid]!;
+    state = state.copyWith(sessions: Map.of(state.sessions)
+      ..[sid] = SessionStateView(
+        sessionId: sid, items: cur.items, itemsOffset: cur.itemsOffset,
+        totalItems: cur.totalItems, busy: true, eventRevision: cur.eventRevision + 7));
+  }
 }
 
 class _PureThemeNotifier extends ThemePrefsNotifier {
@@ -146,15 +153,29 @@ class _PureFakeIpc implements ZiIpcClient {
     final id = 'ses_new_${++_seq}';
     return SessionSummary(sessionId: id, name: resume ?? name ?? id, title: '', workspace: workspace ?? '', model: 'm');
   }
+  ({int itemsOffset, int totalItems, List<DisplayItem> items})? historyPage;
+  void Function()? historyPageHook;
   final List<int?> subscribedTailLimits = [];
+  final List<String> subscribedIds = [];
+  Completer<void>? subscriptionGate;
 
   @override
   Future<void> subscribe(String sessionId, {int? tailLimit, Duration timeout = const Duration(seconds: 12)}) async {
+    subscribedIds.add(sessionId);
     subscribedTailLimits.add(tailLimit);
+    await subscriptionGate?.future;
   }
   @override
   Future<void> unsubscribe(String sessionId) async {
     unsubscribedSids.add(sessionId);
+  }
+  @override
+  Future<({int itemsOffset, int totalItems, List<DisplayItem> items})> loadHistoryBefore(
+    String sessionId, {required int beforeIndex, int limit = 60}) async {
+    historyPageHook?.call();
+    final page = historyPage;
+    if (page == null) throw ZiIpcException('no history page');
+    return page;
   }
   @override
   Future<void> closeSession(String sessionId) async {
@@ -216,6 +237,75 @@ void main() {
     expect(badClient.isClosed, isTrue);
   });
 
+  test('loadMoreHistory merges earlier page when revision advances mid-flight', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final ipc = _PureFakeIpc();
+    final tail = SessionStateView(
+      sessionId: 's1',
+      items: const [DisplayItem(kind: 'user', text: 'after-compact')],
+      itemsOffset: 2, totalItems: 4, busy: true, eventRevision: 10);
+    final wb = _PureStateNotifier(WorkbenchState(
+      connected: true, workspace: '', openTabs: const ['s1'], activeSessionId: 's1', sessions: {'s1': tail}));
+    final c = ProviderContainer(overrides: [workbenchProvider.overrideWith(() => wb)]);
+    addTearDown(c.dispose);
+    c.read(workbenchProvider);
+    wb.attachTestClient(ipc);
+    ipc.historyPageHook = () => wb.bumpRevisionForTest('s1');
+    ipc.historyPage = (itemsOffset: 0, totalItems: 4, items: const [
+      DisplayItem(kind: 'user', text: 'original-before-compact'),
+      DisplayItem(kind: 'assistant', text: 'original-reply'),
+    ]);
+    expect(await wb.loadMoreHistory('s1'), isTrue);
+    final merged = c.read(workbenchProvider).sessions['s1']!;
+    expect(merged.itemsOffset, 0);
+    expect(merged.items.map((it) => it.text), containsAll(['original-before-compact', 'original-reply', 'after-compact']));
+  });
+
+  test('paged history survives streaming and a verified window slide, never a rewind', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final ipc = _PureFakeIpc();
+    final wb = _PureStateNotifier(WorkbenchState(connected: true, workspace: '', openTabs: const ['s'], activeSessionId: 's'));
+    final c = ProviderContainer(overrides: [workbenchProvider.overrideWith(() => wb)]);
+    addTearDown(c.dispose);
+    SessionStateView view() => c.read(workbenchProvider).sessions['s']!;
+    c.read(workbenchProvider);
+    wb.attachTestClient(ipc);
+    Map<String, Object> item(int i) => {'kind': i.isEven ? 'user' : 'assistant',
+      'text': i == 200 || i == 600 ? '__ZIAGENT_COMPACTED__' : 'original-$i'};
+    Future<void> send(Map<String, Object> patch) async {
+      ipc._patchesCtrl.add(ZiIpcPatchEvent(sessionId: 's', patch: patch));
+      await Future<void>.delayed(Duration.zero);
+    }
+    Future<void> snapshot(int offset, int seq, {bool stable = false}) => send({
+      'kind': 'snapshot', 'seq': seq, 'subscription_epoch': 5, 'stable_history': stable,
+      'view': {'session': {'session_id': 's', 'items_offset': offset, 'total_items': offset + 60,
+        'items': [for (var i = offset; i < offset + 60; i++) item(i)]}},
+    });
+    Future<void> scrollToStart() async {
+      while (view().itemsOffset > 0) {
+        final end = view().itemsOffset, start = (end - 60).clamp(0, end);
+        ipc.historyPage = (itemsOffset: start, totalItems: view().totalItems,
+          items: [for (var i = start; i < end; i++) DisplayItem.fromMap(item(i))]);
+        expect(await wb.loadMoreHistory('s'), isTrue);
+        expect(view().itemsOffset, start);
+      }
+    }
+    await snapshot(720, 1);
+    await scrollToStart();
+    await send({'kind': 'delta', 'delta': {'seq': 2, 'subscription_epoch': 5, 'event_revision': 12, 'partial_text': 'live'}});
+    expect(view().itemsOffset, 0);
+    await snapshot(721, 3, stable: true);
+    expect(view().serverItemsOffset, 721);
+    expect(view().items.map((it) => it.text), [for (var i = 0; i < 781; i++) item(i)['text']]);
+    await snapshot(100, 4);
+    expect(view().itemsOffset, 100);
+    await snapshot(721, 5);
+    await scrollToStart();
+    expect(view().items.first.text, 'original-0');
+    expect(view().items[1].text, 'original-1');
+    expect(view().items.last.text, 'original-780');
+  });
+
   test('Drafts persist across restart and submit failure rolls back losslessly', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final draftsTmp = Directory.systemTemp.createTempSync('ziagent_drafts_core_');
@@ -223,9 +313,9 @@ void main() {
 
     const uuidName = '11111111-2222-3333-4444-555555555555';
     final ipc1 = _PureFakeIpc()
-      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_1', name: uuidName, title: '', workspace: r'Z:\ZiAgent', model: 'm');
+      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_1', name: uuidName, title: '', workspace: r'X:\fixture', model: 'm');
     final wb1 = _PureStateNotifier(
-      const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent', openTabs: ['ses_1'], activeSessionId: 'ses_1', sessionNames: {'ses_1': uuidName}, sessionWorkspaces: {'ses_1': r'Z:\ZiAgent'}),
+      const WorkbenchState(connected: true, workspace: r'X:\fixture', openTabs: ['ses_1'], activeSessionId: 'ses_1', sessionNames: {'ses_1': uuidName}, sessionWorkspaces: {'ses_1': r'X:\fixture'}),
       draftsDir: draftsTmp,
     );
     final c1 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb1)]);
@@ -238,14 +328,14 @@ void main() {
     wb1.flushPersistenceForTest();
 
     final ipc2 = _PureFakeIpc()
-      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_2', name: uuidName, title: '', workspace: r'Z:\ZiAgent', model: 'm');
-    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_2', name: uuidName, title: '', workspace: r'X:\fixture', model: 'm');
+    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c2 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb2)]);
     addTearDown(c2.dispose);
     c2.read(workbenchProvider);
     wb2.attachTestClient(ipc2);
 
-    await wb2.restoreTabsForTest(ipc2, const SessionCatalog(workspace: r'Z:\ZiAgent', open: [], saved: []));
+    await wb2.restoreTabsForTest(ipc2, const SessionCatalog(workspace: r'X:\fixture', open: [], saved: []));
     expect(wb2.state.drafts['ses_2'], '未发送草稿');
     expect(wb2.state.activeCommands['ses_2'], ['plan']);
 
@@ -258,13 +348,13 @@ void main() {
   test('ZiBackendPath maps Windows, UNC, and WSL POSIX paths bidirectionally and DesktopLogger isolates backend local dirs', () {
     expect(ZiBackendPath.isPosixAbs('/home/devuser/proj'), isTrue);
     expect(ZiBackendPath.isPosixAbs(r'\\wsl.localhost\Ubuntu\home\devuser'), isFalse);
-    expect(ZiBackendPath.isWindowsAbs(r'Z:\ZiAgent'), isTrue);
+    expect(ZiBackendPath.isWindowsAbs(r'X:\fixture'), isTrue);
 
     expect(
       ZiBackendPath.toWindowsUnc('/home/devuser/app/main.rs', wslDistro: 'Ubuntu'),
       r'\\wsl.localhost\Ubuntu\home\devuser\app\main.rs',
     );
-    expect(ZiBackendPath.toWindowsUnc('/mnt/z/ZiAgent/Cargo.toml', wslDistro: 'Ubuntu'), r'Z:\ZiAgent\Cargo.toml');
+    expect(ZiBackendPath.toWindowsUnc('/mnt/x/fixture/Cargo.toml', wslDistro: 'Ubuntu'), r'X:\fixture\Cargo.toml');
     expect(
       ZiBackendPath.toBackendPath(r'\\wsl.localhost\Ubuntu\home\devuser\code', targetIsWsl: true, wslDistro: 'Ubuntu'),
       '/home/devuser/code',
@@ -274,8 +364,8 @@ void main() {
       '/etc/hosts',
     );
     expect(
-      ZiBackendPath.toBackendPath(r'Z:\ZiAgent\README.md', targetIsWsl: true, wslDistro: 'Ubuntu'),
-      '/mnt/z/ZiAgent/README.md',
+      ZiBackendPath.toBackendPath(r'X:\fixture\README.md', targetIsWsl: true, wslDistro: 'Ubuntu'),
+      '/mnt/x/fixture/README.md',
     );
 
     final prevBackend = DesktopLogger.activeBackendId;
@@ -294,10 +384,10 @@ void main() {
       workspace: '/home/devuser/ziagent/2026-12-11',
       open: [],
       saved: [
-        SavedSessionEntry(name: 'win-repo', workspace: '/mnt/z/ZiAgent'),
+        SavedSessionEntry(name: 'win-repo', workspace: '/mnt/x/fixture'),
         SavedSessionEntry(name: 'linux-test', workspace: '/home/devuser/ziagent-linux-test/workspace'),
         SavedSessionEntry(name: 'linux-default', workspace: '/home/devuser/ziagent/2026-12-11'),
-        SavedSessionEntry(name: 'win-native', workspace: r'Z:\ZiAgent'),
+        SavedSessionEntry(name: 'win-native', workspace: r'X:\fixture'),
       ],
     );
     final wsl = ZiIpcClient.scopedCatalogForBackend(cat, 'wsl:Ubuntu');
@@ -357,15 +447,15 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     const uuidName = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     final ipc = _PureFakeIpc()
-      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_hist', name: uuidName, title: 'Hist', workspace: r'Z:\ZiAgent', model: 'm');
-    final wb = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'));
+      ..resumeSummaries[uuidName] = const SessionSummary(sessionId: 'ses_hist', name: uuidName, title: 'Hist', workspace: r'X:\fixture', model: 'm');
+    final wb = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'));
     final c = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb)]);
     addTearDown(c.dispose);
     c.read(workbenchProvider);
     wb.attachTestClient(ipc);
 
-    await wb.openExistingSession(resumeName: uuidName, workspace: r'Z:\ZiAgent');
-    expect(ipc.subscribedTailLimits, isNotEmpty);
+    await wb.openExistingSession(resumeName: uuidName, workspace: r'X:\fixture');
+    expect(ipc.subscribedIds, ['ses_hist']);
     expect(ipc.subscribedTailLimits.every((l) => l == null), isTrue);
 
     expect(ZiThemePrefs.defaultSidebarBottomOrder, contains('platform'));
@@ -397,12 +487,36 @@ void main() {
     expect(round.isBottomTelemetryItemVisible('cache'), isTrue);
   });
 
+  test('Indexed history selects before subscribe ACK and a late ACK cannot steal focus', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const entry = SavedSessionEntry(name: 'disk', title: 'History', sessionId: 'cold', workspace: '/ws');
+    final wb = _PureStateNotifier(const WorkbenchState(
+      connected: true, openTabs: ['current'], activeSessionId: 'current', savedSessions: [entry],
+      sessions: {'current': SessionStateView(sessionId: 'current', sessionTitle: 'Existing')},
+    ));
+    final c = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb)]);
+    addTearDown(c.dispose);
+    c.read(workbenchProvider);
+    final ipc = _PureFakeIpc()..subscriptionGate = Completer<void>();
+    wb.attachTestClient(ipc);
+    final opening = wb.openExistingSession(sessionId: entry.sessionId, resumeName: entry.name, workspace: entry.workspace);
+    expect(wb.state.activeSessionId, 'cold');
+    expect(wb.state.displayTitleFor('cold', 'en'), 'History');
+    expect(wb.state.sessions['cold'], isNull);
+    expect(wb.state.isFreshNewSession('cold'), isFalse);
+    wb.selectSession('current');
+    ipc.subscriptionGate!.complete();
+    await opening;
+    expect(wb.state.activeSessionId, 'current');
+    expect(ipc.subscribedIds, ['cold']);
+  });
+
   test('Opening an already-open session in split mode duplicates it into the focused pane', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final wb = _PureStateNotifier(
       WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: ['ses_a', 'ses_b'],
         activeSessionId: 'ses_b',
         split: SplitGridState(
@@ -434,7 +548,7 @@ void main() {
 
   test('Preview tabs split into isolated panes, convert subagent tabs, and round-trip launch specs', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    const tabPdf = PreviewTabState(id: 'ptab_1', tab: PreviewTabKind.office, title: 'spec.pdf', filePath: r'Z:\ZiAgent\spec.pdf', officeFormat: 'pdf', officePage: 4);
+    const tabPdf = PreviewTabState(id: 'ptab_1', tab: PreviewTabKind.office, title: 'spec.pdf', filePath: r'X:\fixture\spec.pdf', officeFormat: 'pdf', officePage: 4);
     const tabSub = PreviewTabState(id: 'ptab_2', tab: PreviewTabKind.agent, title: 'Explore', focusedAgentId: 'agent_9');
     final wb = _PureStateNotifier(
       const WorkbenchState(
@@ -454,7 +568,7 @@ void main() {
     expect(wb.state.split.hasAnyExtra, isTrue);
     expect(wb.state.paneContentFor(SplitSlot.ml)?.kind, SplitPaneKind.preview);
     expect(wb.state.paneContentFor(SplitSlot.ml)?.previewKey, 'pane:ptab_1');
-    expect(wb.state.previews['pane:ptab_1']?.activeTab.filePath, r'Z:\ZiAgent\spec.pdf');
+    expect(wb.state.previews['pane:ptab_1']?.activeTab.filePath, r'X:\fixture\spec.pdf');
     expect(wb.state.previews['ses_1']?.tabs.map((t) => t.id).toList(), ['ptab_2']);
 
     await wb.splitPreviewTab(tabSub, right: true, sessionId: 'ses_1', previewStoreKey: 'ses_1', sourceSlot: SplitSlot.tr);
@@ -463,7 +577,7 @@ void main() {
 
     final jsonMap = tabPdf.toLaunchJson();
     final roundTrip = PreviewTabState.fromLaunchJson(json.decode(json.encode(jsonMap)) as Map<String, dynamic>);
-    expect(roundTrip?.filePath, r'Z:\ZiAgent\spec.pdf');
+    expect(roundTrip?.filePath, r'X:\fixture\spec.pdf');
     expect(roundTrip?.officeFormat, 'pdf');
     expect(roundTrip?.officePage, 4);
 
@@ -575,7 +689,7 @@ void main() {
     });
 
     final ipc = _PureFakeIpc();
-    final wb1 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+    final wb1 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c1 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb1)]);
     addTearDown(c1.dispose);
     c1.read(workbenchProvider);
@@ -606,7 +720,7 @@ void main() {
     wb1.flushPersistenceForTest();
     await wb1.flushUiForTest();
 
-    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c2 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb2)]);
     addTearDown(c2.dispose);
     c2.read(workbenchProvider);
@@ -640,7 +754,7 @@ void main() {
     final wb1 = _PureStateNotifier(
       WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: const ['old_1', 'old_2', 'old_3', 'old_4', 'old_5'],
         activeSessionId: 'old_3',
         freshNewSessionIds: const {'old_3', 'old_4', 'old_5'},
@@ -663,15 +777,15 @@ void main() {
 
     // Case A: daemon died (activeCat.open is empty), only 2 saved sessions exist on disk and 3 were fresh blank splits.
     final ipcDead = _PureFakeIpc()
-      ..resumeSummaries[name1] = const SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'Z:\ZiAgent', model: 'm');
-    final wbDead = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+      ..resumeSummaries[name1] = const SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'X:\fixture', model: 'm');
+    final wbDead = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final cDead = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wbDead)]);
     addTearDown(cDead.dispose);
     cDead.read(workbenchProvider);
     wbDead.attachTestClient(ipcDead);
 
-    await wbDead.restoreTabsForTest(ipcDead, const SessionCatalog(workspace: r'Z:\ZiAgent', open: [], saved: []));
+    await wbDead.restoreTabsForTest(ipcDead, const SessionCatalog(workspace: r'X:\fixture', open: [], saved: []));
     expect(wbDead.state.split.paneCount, 6);
     expect(wbDead.state.paneContentFor(SplitSlot.tl)?.sessionId, 'new_1');
     expect(wbDead.state.paneContentFor(SplitSlot.ml)?.sessionId, 'new_2');
@@ -689,7 +803,7 @@ void main() {
     tabsFile.writeAsStringSync('{corrupted_json');
 
     final ipcLive = _PureFakeIpc();
-    final wbLive = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+    final wbLive = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final cLive = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wbLive)]);
     addTearDown(cLive.dispose);
     cLive.read(workbenchProvider);
@@ -698,10 +812,10 @@ void main() {
     await wbLive.restoreTabsForTest(
       ipcLive,
       const SessionCatalog(
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         open: [
-          SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'Z:\ZiAgent', model: 'm'),
-          SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'Z:\ZiAgent', model: 'm'),
+          SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'X:\fixture', model: 'm'),
+          SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'X:\fixture', model: 'm'),
         ],
         saved: [],
       ),
@@ -725,7 +839,7 @@ void main() {
     final wb1 = _PureStateNotifier(
       WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: const ['old_1'],
         activeSessionId: 'old_1',
         sessionNames: const {'old_1': name1, 'old_2': name2},
@@ -746,9 +860,9 @@ void main() {
 
     // 1) 启动恢复未完成时的落盘（模拟开机首帧失焦 flush 空初始态）必须被封锁。
     final ipc2 = _PureFakeIpc()
-      ..resumeSummaries[name1] = const SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'Z:\ZiAgent', model: 'm');
-    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+      ..resumeSummaries[name1] = const SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'X:\fixture', model: 'm');
+    final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c2 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb2)]);
     addTearDown(c2.dispose);
     c2.read(workbenchProvider);
@@ -760,9 +874,9 @@ void main() {
     await wb2.restoreTabsForTest(
       ipc2,
       const SessionCatalog(
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         open: [],
-        saved: [SavedSessionEntry(name: name2, sessionId: 'old_2', workspace: r'Z:\ZiAgent')],
+        saved: [SavedSessionEntry(name: name2, sessionId: 'old_2', workspace: r'X:\fixture')],
       ),
     );
     expect(wb2.state.split.paneCount, 2);
@@ -770,7 +884,7 @@ void main() {
     expect(wb2.state.paneContentFor(SplitSlot.tr)?.sessionId, 'new_2');
 
     // 2) 无封锁标记时，空白状态落盘也不得覆盖已有布局（防御纵深）。
-    final wb3 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+    final wb3 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c3 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb3)]);
     addTearDown(c3.dispose);
     c3.read(workbenchProvider);
@@ -785,7 +899,7 @@ void main() {
       'active_index': 0,
       'tabs': [
         for (var i = 1; i <= 6; i++)
-          {'session_id': 'leg_$i', 'name': 'legname$i', 'workspace': r'Z:\ZiAgent', 'is_fresh': false, 'was_busy': false},
+          {'session_id': 'leg_$i', 'name': 'legname$i', 'workspace': r'X:\fixture', 'is_fresh': false, 'was_busy': false},
       ],
       'split': {
         'focused': 'bc',
@@ -803,18 +917,18 @@ void main() {
     };
     tabsFile.writeAsStringSync(jsonEncode(legacy));
     final ipc4 = _PureFakeIpc()
-      ..resumeSummaries['legname1'] = const SessionSummary(sessionId: 'ses1', name: 'legname1', title: '', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries['legname2'] = const SessionSummary(sessionId: 'ses2', name: 'legname2', title: '', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries['legname3'] = const SessionSummary(sessionId: 'ses3', name: 'legname3', title: '', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries['legname4'] = const SessionSummary(sessionId: 'ses4', name: 'legname4', title: '', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries['legname5'] = const SessionSummary(sessionId: 'ses5', name: 'legname5', title: '', workspace: r'Z:\ZiAgent', model: 'm')
-      ..resumeSummaries['legname6'] = const SessionSummary(sessionId: 'ses6', name: 'legname6', title: '', workspace: r'Z:\ZiAgent', model: 'm');
-    final wb4 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+      ..resumeSummaries['legname1'] = const SessionSummary(sessionId: 'ses1', name: 'legname1', title: '', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries['legname2'] = const SessionSummary(sessionId: 'ses2', name: 'legname2', title: '', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries['legname3'] = const SessionSummary(sessionId: 'ses3', name: 'legname3', title: '', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries['legname4'] = const SessionSummary(sessionId: 'ses4', name: 'legname4', title: '', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries['legname5'] = const SessionSummary(sessionId: 'ses5', name: 'legname5', title: '', workspace: r'X:\fixture', model: 'm')
+      ..resumeSummaries['legname6'] = const SessionSummary(sessionId: 'ses6', name: 'legname6', title: '', workspace: r'X:\fixture', model: 'm');
+    final wb4 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c4 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb4)]);
     addTearDown(c4.dispose);
     c4.read(workbenchProvider);
     wb4.attachTestClient(ipc4);
-    await wb4.restoreTabsForTest(ipc4, const SessionCatalog(workspace: r'Z:\ZiAgent', open: [], saved: []));
+    await wb4.restoreTabsForTest(ipc4, const SessionCatalog(workspace: r'X:\fixture', open: [], saved: []));
     expect(wb4.state.split.paneCount, 6);
     expect(wb4.state.paneContentFor(SplitSlot.tl)?.sessionId, 'ses1');
     expect(wb4.state.paneContentFor(SplitSlot.ml)?.sessionId, 'ses2', reason: 'legacy bl(0,1) must land on ml(0,1)');
@@ -830,13 +944,13 @@ void main() {
       'version': 2,
       'active_index': 0,
       'tabs': [
-        {'session_id': 'old_1', 'name': name1, 'workspace': r'Z:\ZiAgent', 'is_fresh': false, 'was_busy': true},
-        {'session_id': 'old_2', 'name': name2, 'workspace': r'Z:\ZiAgent', 'is_fresh': false, 'was_busy': true},
+        {'session_id': 'old_1', 'name': name1, 'workspace': r'X:\fixture', 'is_fresh': false, 'was_busy': true},
+        {'session_id': 'old_2', 'name': name2, 'workspace': r'X:\fixture', 'is_fresh': false, 'was_busy': true},
       ],
     }));
     final ipc5 = _PureFakeIpc()
-      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'Z:\ZiAgent', model: 'm');
-    final wb5 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
+      ..resumeSummaries[name2] = const SessionSummary(sessionId: 'new_2', name: name2, title: 'S2', workspace: r'X:\fixture', model: 'm');
+    final wb5 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'), draftsDir: draftsTmp);
     final c5 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb5)]);
     addTearDown(c5.dispose);
     c5.read(workbenchProvider);
@@ -844,9 +958,9 @@ void main() {
     await wb5.restoreTabsForTest(
       ipc5,
       const SessionCatalog(
-        workspace: r'Z:\ZiAgent',
-        open: [SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'Z:\ZiAgent', model: 'm')],
-        saved: [SavedSessionEntry(name: name2, sessionId: 'old_2', workspace: r'Z:\ZiAgent')],
+        workspace: r'X:\fixture',
+        open: [SessionSummary(sessionId: 'new_1', name: name1, title: 'S1', workspace: r'X:\fixture', model: 'm')],
+        saved: [SavedSessionEntry(name: name2, sessionId: 'old_2', workspace: r'X:\fixture')],
       ),
     );
     expect(wb5.state.openTabs, containsAll(<String>['new_1', 'new_2']), reason: 'saved-catalog tabs must restore even when absent from the daemon open snapshot');
@@ -864,7 +978,7 @@ void main() {
     final wb = _PureStateNotifier(
       WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: const ['s1', 's2', 's3'],
         activeSessionId: 's1',
         sessionNames: {'s1': 'n1', 's2': 'n2', 's3': 'n3'},
@@ -878,7 +992,7 @@ void main() {
     wb.attachTestClient(_PureFakeIpc());
 
     // 守护进程目录暂时只剩 s1（迟到/落后快照）：s2 被分屏引用必须保留，s3 无引用应被对账摘除。
-    wb.syncCatalogForTest(const SessionCatalog(workspace: r'Z:\ZiAgent', open: [SessionSummary(sessionId: 's1', name: 'n1', title: 'S1', workspace: r'Z:\ZiAgent', model: 'm')], saved: []));
+    wb.syncCatalogForTest(const SessionCatalog(workspace: r'X:\fixture', open: [SessionSummary(sessionId: 's1', name: 'n1', title: 'S1', workspace: r'X:\fixture', model: 'm')], saved: []));
     expect(wb.state.openTabs, containsAll(['s1', 's2']));
     expect(wb.state.openTabs, isNot(contains('s3')));
     expect(wb.state.split.paneCount, 2);
@@ -887,7 +1001,7 @@ void main() {
 
   test('New chat with project workspace override adopts project as current workspace', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    final wb = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'));
+    final wb = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'X:\fixture'));
     final c = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb)]);
     addTearDown(c.dispose);
     c.read(workbenchProvider);
@@ -916,7 +1030,7 @@ void main() {
     final wb = _PureStateNotifier(
       WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: const ['s1', 's2'],
         activeSessionId: 's2',
         sessionNames: const {'s1': 'n1', 's2': 'n2'},
@@ -945,7 +1059,7 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     WorkbenchState dualSplit(SplitGridState split) => WorkbenchState(
           connected: true,
-          workspace: r'Z:\ZiAgent',
+          workspace: r'X:\fixture',
           openTabs: const ['s1', 's2'],
           activeSessionId: 's1',
           sessionNames: const {'s1': 'n1', 's2': 'n2'},
@@ -1351,11 +1465,11 @@ void main() {
     final wbSrc = _PureStateNotifier(
       const WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: ['ses_a', 'ses_b'],
         activeSessionId: 'ses_b',
         sessionNames: {'ses_b': 'name_b'},
-        sessionWorkspaces: {'ses_b': r'Z:\ZiAgent'},
+        sessionWorkspaces: {'ses_b': r'X:\fixture'},
       ),
       draftsDir: draftsTmp,
     );
@@ -1376,7 +1490,7 @@ void main() {
     final wbDst = _PureStateNotifier(
       const WorkbenchState(
         connected: true,
-        workspace: r'Z:\ZiAgent',
+        workspace: r'X:\fixture',
         openTabs: ['ses_x', 'ses_y'],
         activeSessionId: 'ses_x',
       ),
@@ -1846,7 +1960,7 @@ void main() {
       final draftsTmp = Directory.systemTemp.createTempSync('ziagent_pin_');
       addTearDown(() => draftsTmp.existsSync() ? draftsTmp.deleteSync(recursive: true) : null);
       final wb = _PureStateNotifier(
-        const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent', openTabs: ['s1', 's2', 's3'], activeSessionId: 's1'),
+        const WorkbenchState(connected: true, workspace: r'X:\fixture', openTabs: ['s1', 's2', 's3'], activeSessionId: 's1'),
         draftsDir: draftsTmp,
       );
       final c = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb)]);

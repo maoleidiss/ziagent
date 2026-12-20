@@ -500,11 +500,34 @@ pub(super) fn begin(
     begin_with_mode(rt, agent, reason, holds_turn, speculative, false)
 }
 
+fn pinned_constraints_prompt(constraints: &[String]) -> Option<String> {
+    let mut out = None;
+    for constraint in constraints.iter().map(|constraint| constraint.trim()) {
+        if constraint.is_empty() {
+            continue;
+        }
+        let text = out.get_or_insert_with(String::new);
+        if text.is_empty() {
+            text.push_str(
+                "Immutable user constraints; preserve them exactly and never weaken, reinterpret, or omit them:\n<pinned-constraints>\n",
+            );
+        }
+        text.push_str("- ");
+        text.push_str(constraint);
+        text.push('\n');
+    }
+    if let Some(text) = &mut out {
+        text.push_str("</pinned-constraints>");
+    }
+    out
+}
+
 fn fork_compaction_prompt(
     keep: usize,
     reason: &CompactReason,
     previous_summary: &str,
     pinned_objective: &str,
+    pinned_constraints: &[String],
 ) -> String {
     let prompts = &policy(keep).summarizer.prompts;
     let mut out = format!(
@@ -515,6 +538,10 @@ fn fork_compaction_prompt(
         out.push_str("\n\nHistorical session origin (not necessarily the active task):\n<pinned-objective>\n");
         out.push_str(pinned_objective.trim());
         out.push_str("\n</pinned-objective>");
+    }
+    if let Some(constraints) = pinned_constraints_prompt(pinned_constraints) {
+        out.push_str("\n\n");
+        out.push_str(&constraints);
     }
     if !previous_summary.trim().is_empty() {
         out.push_str("\n\n");
@@ -632,12 +659,25 @@ pub(super) fn begin_with_mode(
                 &reason,
                 &prev_summary,
                 &plan.state.pinned_objective,
+                &plan.state.pinned_constraints,
             ),
         )
     {
-        // Cache-Safe Fork：严格发送待压缩前缀 0..cut，与主会话共享 tools / system / 前缀 / cache_key / 缓存断点，命中 99%+ KV Cache 且零重叠。
+        // Cache-Safe Fork：严格发送待压缩前缀 0..cut，与主会话共享 tools / system / 前缀 / cache_key / 缓存断点。
         fork_req.on(connection)
     } else {
+        if let Some(constraints) = pinned_constraints_prompt(&plan.state.pinned_constraints) {
+            let mut preamble = plan
+                .request
+                .system_instructions()
+                .unwrap_or_default()
+                .to_owned();
+            if !preamble.is_empty() {
+                preamble.push_str("\n\n");
+            }
+            preamble.push_str(&constraints);
+            plan.request = plan.request.clone().preamble(preamble);
+        }
         plan.request.tools.clear();
         plan.request.tool_choice = None;
         plan.request.options.cache = Some(ziagent_core::completion::CacheRetention::None);
@@ -1141,6 +1181,66 @@ pub(super) fn complete(rt: &mut Runtime, agent: Entity, freed_tokens: u64) {
     );
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_tail_budget_invalidates_speculation_and_cooldown() {
+        let mut rt = Runtime::new();
+        rt.store.init_resource::<CompactionOptions>();
+        let agent = rt.store.spawn();
+        let mut conv = Conversation::default();
+        let id = conv.push(ziagent_core::completion::Message::user("latest"));
+        rt.store.insert(agent, conv);
+        rt.store.insert(agent, SpeculativeAttempted(id));
+        rt.store.insert(agent, CompactionCooldown { compacted_tail: None, after_used: 80_000 });
+        assert!(in_hysteresis_cooldown(&rt, agent, 84_999, 100_000, 78));
+        assert!(!in_hysteresis_cooldown(&rt, agent, 85_000, 100_000, 78));
+        for (trigger, keep) in [(60, 1), (78, 5), (90, 8), (95, 25), (100, 40)] {
+            set_options(&mut rt, agent, None, Some(trigger), Some(keep)).unwrap();
+            let opts = effective_options(&rt, agent);
+            assert_eq!((opts.summary_percent, opts.keep_percent), (trigger, keep));
+            assert_eq!(effective_keep_tokens_for(Some(500_000), 300_000, keep), 5_000 * keep as usize);
+            assert_eq!(effective_keep_tokens_for(None, 10_000, keep), 100 * keep as usize);
+        }
+        assert_eq!(effective_keep_tokens_for(Some(100_000), 20_000, 1), 4_000);
+        assert_eq!(effective_keep_tokens_for(Some(500_000), 20_000, 40), 15_000);
+        for (trigger, keep) in [(59, 8), (120, 8), (95, 0), (95, 41)] {
+            assert!(set_options(&mut rt, agent, None, Some(trigger), Some(keep)).is_err());
+        }
+        assert!(!rt.store.has::<CompactionCooldown>(agent));
+        assert!(!rt.store.has::<SpeculativeAttempted>(agent));
+    }
+
+    #[test]
+    fn pinned_constraints_prompt_preserves_order_and_omits_blanks() {
+        let constraints = vec!["  不发布  ".into(), "".into(), "禁止 MCP".into()];
+        assert_eq!(
+            pinned_constraints_prompt(&constraints).as_deref(),
+            Some(
+                "Immutable user constraints; preserve them exactly and never weaken, reinterpret, or omit them:\n<pinned-constraints>\n- 不发布\n- 禁止 MCP\n</pinned-constraints>"
+            )
+        );
+        assert_eq!(pinned_constraints_prompt(&[" ".into()]), None);
+    }
+
+    #[test]
+    fn fork_prompt_keeps_fixed_constraints_outside_previous_summary() {
+        let prompt = fork_compaction_prompt(
+            1,
+            &CompactReason::Threshold,
+            "old summary",
+            "original goal",
+            &["禁止 MCP".into()],
+        );
+        assert!(prompt.contains("<pinned-objective>\noriginal goal\n</pinned-objective>"));
+        assert!(prompt.contains("<pinned-constraints>\n- 禁止 MCP\n</pinned-constraints>"));
+        assert!(prompt.find("<pinned-objective>").unwrap() < prompt.find("<pinned-constraints>").unwrap());
+        assert!(prompt.contains("<previous-summary>\nold summary\n</previous-summary>"));
+    }
+}
+
 
 pub fn cancel(rt: &mut Runtime, agent: Entity) {
     if let Some(pending) = rt.store.resource_mut::<PendingCompactions>().0.remove(&agent) {
@@ -1148,6 +1248,9 @@ pub fn cancel(rt: &mut Runtime, agent: Entity) {
             && let Some(a) = slot.abort.take()
         {
             a.abort();
+        }
+        if pending.speculative && !pending.owns_run && !pending.holds_turn {
+            return;
         }
         ensure_state(rt, agent);
         let s = rt.store.get_mut::<CompactionState>(agent).unwrap();

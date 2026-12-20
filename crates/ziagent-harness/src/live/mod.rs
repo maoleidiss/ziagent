@@ -46,6 +46,8 @@ pub enum DisplayItem {
     User {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_artifact: Option<ziagent_core::execution::ArtifactRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         sent_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,

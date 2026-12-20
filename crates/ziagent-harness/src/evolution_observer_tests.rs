@@ -20,7 +20,7 @@ fn batch(c: &mut Conversation, calls: &[(&str, &str, &str, bool)]) {
         let mut result = ChatMessage::tool_result(
             CallId::from_wire(id),
             ToolName::new(name).unwrap(),
-            "sk-test-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            format!("sk-test-{}", "A".repeat(32)),
         );
         if let ChatMessage::User { content } = &mut result
             && let UserContent::ToolResult(r) = &mut content[0]

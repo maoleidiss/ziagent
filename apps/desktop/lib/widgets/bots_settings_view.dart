@@ -643,7 +643,7 @@ class _ZiBotRegistrationFormState extends ConsumerState<ZiBotRegistrationForm> {
       _ctrl('starters').text = bot.starterPrompts.join('\n');
       _ctrl('ctx').text = bot.contextLimit?.toString() ?? '';
       _ctrl('maxOut').text = bot.maxOutputTokens?.toString() ?? '';
-      _ctrl('compactSummary').text = bot.compactionSummaryPercent?.toString() ?? '';
+      _ctrl('compactSummary').text = bot.compactionSummaryPercent?.clamp(60, 100).toString() ?? '';
       _ctrl('compactKeep').text = bot.compactionKeepPercent?.toString() ?? '';
       _ctrl('constraints').text = bot.pinnedConstraints.join('\n');
       _editOutputStyle = bot.outputStyle;
@@ -1095,7 +1095,7 @@ class _ZiBotRegistrationFormState extends ConsumerState<ZiBotRegistrationForm> {
                           children: [
                             Expanded(
                               child: labeledBox(
-                                en ? 'Auto-Compact Trigger % (60–120)' : '自动压缩触发阈值 %（60–120，可选）',
+                                en ? 'Auto-Compact Trigger % (60–100)' : '自动压缩触发阈值 %（60–100，可选）',
                                 'compactSummary',
                                 '90',
                               ),

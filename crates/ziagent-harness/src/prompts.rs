@@ -1,12 +1,12 @@
 //! 稳定公共正文；工具参数和能力限制由实际注册定义提供。
 use std::path::Path;
 
-pub const BASE_PROMPT_VERSION: &str = "ziagent.base.v33";
+pub const BASE_PROMPT_VERSION: &str = "ziagent.base.v34";
 
 /// Root owns integration; strategy overlays add only their mode-specific constraints.
-pub const DELEGATION_DOCTRINE: &str = "Delegation: decide by shape. Keep sequential/shared-context work local; delegate independent work or review via agent batch_tasks, disjoint write_scope. Reuse matching persistent Bots; create teams for recurring work, promote proven specialists only. Wait on spawned IDs; inspect status, evidence and edits before retrying only failed shards. Integrate and verify here.";
+pub const DELEGATION_DOCTRINE: &str = "Delegation: decide by shape. Keep dependent work local. For independent shards/review use agent batch_tasks with disjoint write_scope. Reuse matching persistent Bots; teams for recurring work only. Wait on spawned IDs; pending isn't failed. Verify edits and results; retry only failed shards. Integrate here.";
 
-const BATCHING: &str = "Batch 1-12 independent calls natively in ONE turn. Search then read numbered spans. Use ptc for >12, unknown fan-out, JS aggregation, pipelines or skills; never wrap one tool. Preserve per-item outcomes (mapSettled). Parallel writes: different files only, then verify.";
+const BATCHING: &str = "Group independent calls (up to 12) in ONE native turn: search together, then read relevant spans together. For >12, unknown fan-out, aggregation, pipelines or skills use ptc + mapSettled; never wrap one call. Write different files in parallel; verify after writes.";
 
 /// Deferred built-in tool definitions come from their providers without starting language servers.
 pub fn builtin_deferred_tools() -> [ziagent_core::completion::ToolDefinition; 1] {
@@ -29,7 +29,7 @@ Working rules:\n\
 - {BATCHING}\n\
 - {doctrine}\n\
 - Discover tools/skills via tool_search: verify, artifact, web_search/web_fetch/arxiv_search, code_nav/vcs, memory/evolve, schedules/self_wake, generate_image, bot_group (async), peer_node, desktop_preview/desktop_screenshot, im_send (list_targets first, existing chats only), probe/session_status, research_update (Explore), group_collab (members), ask_user_question (missing info only).\n\
-- Cite path:line. Check actual output and exit status on latest changes; writes, queued jobs and reports alone prove nothing. Disclose failures and untested limits."
+- Cite path:line. Check output and exit status after the last edit. Queued, zero tests or a worker report alone is not success. Disclose failures and untested limits."
     )
 }
 
@@ -46,6 +46,6 @@ Rules:\n\
 - Every top-level call needs `intent_summary` (short purpose clause, user's language, no trailing period, no paths/code); ptc inner calls are exempt.\n\
 - Stay in write_scope. Never replace the shared todo; update only your assigned step.\n\
 - {BATCHING}\n\
-- Discover via tool_search. Coordinate via agent board_post/board_search and task_update. Delegate only if allowed, independent and disjoint. Return changes, path:line or artifact_ref, actual checks, failures and gaps."
+- Discover via tool_search. Coordinate via board_post/board_search and task_update. Delegate only if allowed and disjoint. Return changed paths, path:line or artifact_ref, checks run, failures and gaps; no raw logs."
     )
 }

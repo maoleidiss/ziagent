@@ -40,6 +40,17 @@ python -X utf8 scripts/maint-map.py audit --strict
 
 > 可选 Hook：启用 `.githooks` 后，提交后只刷新被忽略的本地图谱缓存，不会暂存文件。代理在源码变更后运行 `python -X utf8 scripts/maint-map.py graph --format sync`，检查生成的 Markdown 差异；用 `audit --strict` 验证再提交。
 
+### 公开源码快照
+
+发布前运行 `python -X utf8 scripts/public_snapshot.py --export <新空目录名>`。只读 Git 暂存树，排除本地预览样例、拒绝运行态目录、密钥形态、设备标记、链接与非空默认配置；旧版会话回归夹具按对象 ID 固定。输出不含 Git 历史。禁止将开发仓库的提交链直接推至公开仓库。单独克隆公开主分支，核对上游基线、审查导出差异、仅暂存审核文件，在公开副本运行 `python -X utf8 scripts/public_snapshot.py --public` 与统一验证，最后只做快进推送。门禁不是任意敏感信息的证明，仍须人工判断新文件与二进制来源。
+
+### 测试与新电脑验收
+
+- 日常测试按风险分层，长期规则见 [测试标准](../docs/governance/testing-standard.md)；可用 `python -X utf8 scripts/maint-map.py test hygiene` 盘点测试体量和命名，不以数量代替有效性。
+- 新电脑安装验证使用临时用户目录和独立安装目录，运行 `powershell -NoProfile -File scripts/setup/test-setup.ps1` 验证安装、升级、碰撞保护、清单校验、链接点防护与卸载保留用户文件。
+- 发布包必须经过 `scripts/package-setup.ps1` 的白名单与个人路径扫描；配置、会话、日志和密钥不进入安装包。GPU/网页预览实机验证另行记录，不用编译成功冒充硬件稳定性。
+- 双端使用仓库构建脚本，不直接发布裸 Flutter 构建。`flutter-release.ps1` 在正式编译期间为生成的插件注册表添加临时包地址，避免编译器写入绝对文件路径；构建完成或失败后恢复原包映射，不改签名后的二进制。同一端不要并发执行构建、测试或依赖刷新。进程被强杀或检测到外部更新时，确认无并行构建后在该端重新运行 `flutter pub get --offline`。安卓包逐项解压检查，桌面打包复查所有载荷。
+
 ## 2. 桌面端构建、隔离热跑与零中断部署
 
 - **隔离热开发（`scripts/dev-ziagent.ps1`）**：

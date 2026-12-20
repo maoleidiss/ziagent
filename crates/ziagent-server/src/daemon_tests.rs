@@ -5,7 +5,7 @@ fn diff_view_o1_deltas_and_msgpack_roundtrip() {
     let mut v1 = View { ready: true, ..Default::default() };
     v1.session.session_id = "s-revs".into();
     v1.session.items = Arc::new(vec![
-        DisplayItem::User { text: "q1".into(), sent_ms: Some(1_700_000_000_123), message_id: Some("m1".into()), client_id: None, attachments: Vec::new(), modes: Vec::new() },
+        DisplayItem::User { text: "q1".into(), text_artifact: None, sent_ms: Some(1_700_000_000_123), message_id: Some("m1".into()), client_id: None, attachments: Vec::new(), modes: Vec::new() },
         DisplayItem::Tool {
             call_id: "c1".into(), name: "read".into(), arguments: serde_json::json!({"path": "a.rs"}),
             result: None, text_artifact: None, is_error: false, changes: Vec::new(), attachments: Vec::new(), artifact: None,
@@ -36,7 +36,7 @@ fn diff_view_o1_deltas_and_msgpack_roundtrip() {
     // Non-tail mutation -> full Snapshot
     let mut v3 = v2.clone();
     let mut items3 = (*v3.session.items).clone();
-    items3[0] = DisplayItem::User { text: "summary".into(), sent_ms: None, message_id: Some("m0".into()), client_id: None, attachments: Vec::new(), modes: Vec::new() };
+    items3[0] = DisplayItem::User { text: "summary".into(), text_artifact: None, sent_ms: None, message_id: Some("m0".into()), client_id: None, attachments: Vec::new(), modes: Vec::new() };
     v3.session.items = Arc::new(items3);
     v3.session.item_revs = Some(Arc::new(vec![205u64, 103u64]));
     assert!(matches!(diff_view(Some(&v2), &v3, 4), Some(ViewPatch::Snapshot { seq: 4, .. })));

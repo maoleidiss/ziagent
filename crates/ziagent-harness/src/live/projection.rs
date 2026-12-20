@@ -593,13 +593,8 @@ pub fn history_items(path: &Path) -> Result<Arc<Vec<DisplayItem>>, String> {
     let name = path.file_stem().and_then(|s| s.to_str()).ok_or("invalid log name")?;
     let store = ziagent_memory::DirStore::open(dir).map_err(|e| e.to_string())?;
     let conv = ziagent_memory::load(&store, name).map_err(|e| e.to_string())?;
-    let replaced = if ziagent_memory::Compacted::of(&conv).next().is_some()
-        || ziagent_memory::summarized_prefix(&conv) > 0
-    {
-        Some(ziagent_memory::summarized_in_log(&store, name).map_err(|e| e.to_string())?.replaced)
-    } else { None };
     let mut slot = None;
-    project_history(&mut slot, &Conversation(conv), None, None, name, replaced.as_ref(), &HashMap::new(), true);
+    project_history(&mut slot, &Conversation(conv), None, None, name, None, &HashMap::new(), true, Some(&store));
     slot.map(|p| p.items).ok_or_else(|| "missing history".into())
 }
 
@@ -630,7 +625,7 @@ pub(super) fn sync_history_projection(
     compaction_cache: Option<&std::collections::BTreeMap<MessageId, Vec<ziagent_core::conversation::Entry>>>,
     image_meta: &HashMap<String, (String, Option<String>)>,
 ) {
-    project_history(slot, conversation, cold_rt, store, agent_id, compaction_cache, image_meta, false);
+    project_history(slot, conversation, cold_rt, store, agent_id, compaction_cache, image_meta, false, store.map(|s| s.0.as_ref()));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -643,6 +638,7 @@ fn project_history(
     compaction_cache: Option<&std::collections::BTreeMap<MessageId, Vec<ziagent_core::conversation::Entry>>>,
     image_meta: &HashMap<String, (String, Option<String>)>,
     archive: bool,
+    log_store: Option<&dyn ziagent_memory::Store>,
 ) {
     let rev = conversation.revision();
     if let Some(cached) = slot.as_mut() {
@@ -691,28 +687,28 @@ fn project_history(
     }
     let mut replaced_map: std::collections::BTreeMap<MessageId, Vec<ziagent_core::conversation::Entry>> =
         std::collections::BTreeMap::new();
-    if ziagent_memory::Compacted::of(conversation).next().is_some()
-        || ziagent_memory::summarized_prefix(conversation) > 0
-        || compaction_cache.is_some_and(|c| !c.is_empty())
-    {
-        if let Some(s) = store
-            && !agent_id.is_empty()
-            && let Ok(sum) = ziagent_memory::summarized_in_log(s.0.as_ref(), agent_id)
+    // The cache after reopening may contain just the previous summary, not its
+    // ancestors. Prefer complete embedded originals; replay legacy splices only.
+    let author = ziagent_memory::summary_author();
+    for (_, aside) in conversation.asides().rev() {
+        if aside.kind == ziagent_memory::COMPACTED && aside.author == author
+            && let Ok(id) = <MessageId as serde::Deserialize>::deserialize(&aside.value["summary"])
+            && conversation.index_of(id).is_some() && !replaced_map.contains_key(&id)
+            && let Some(entries) = ziagent_memory::Compacted::archived_entries(conversation, id)
         {
-            replaced_map.extend(sum.replaced);
+            replaced_map.insert(id, entries);
         }
-        if let Some(cache) = compaction_cache {
-            for (k, v) in cache {
-                replaced_map.entry(*k).or_insert_with(|| v.clone());
-            }
-        }
-        // 本地记录保全兜底：aside 内持久化的被替换条目全文（日志回放/缓存都缺失时仍可展开）。
-        for (_, record) in ziagent_memory::Compacted::of(conversation) {
-            if !record.replaced_entries.is_empty() {
-                replaced_map
-                    .entry(record.summary)
-                    .or_insert_with(|| record.replaced_entries.clone());
-            }
+    }
+    let incomplete = conversation.entries().any(|e| e.author == Some(&author)
+        && replaced_map.get(&e.id).is_none_or(|entries| entries.iter().any(|e| e.author.as_ref() == Some(&author))));
+    if incomplete && !agent_id.is_empty() && let Some(source) = log_store
+        && let Ok(sum) = ziagent_memory::summarized_in_log(source, agent_id)
+    {
+        replaced_map.extend(sum.replaced);
+    }
+    if let Some(cache) = compaction_cache {
+        for (k, v) in cache {
+            replaced_map.entry(*k).or_insert_with(|| v.clone());
         }
     }
     let len = conversation.entries().len();
@@ -786,7 +782,17 @@ fn trim_old_projection_items(proj: &mut HistoryProjection, store: Option<&ziagen
         let (text, cap, artifact) = match item {
             DisplayItem::Assistant { text, text_artifact, .. }
             | DisplayItem::ReasoningSummary { text, text_artifact, .. } => (text, PROJECTION_PUBLIC_CAP, Some(text_artifact)),
-            DisplayItem::User { text, .. } => (text, PROJECTION_USER_CAP, None),
+            DisplayItem::User { text, text_artifact, .. } => {
+                if text.len() <= PROJECTION_USER_CAP { continue; }
+                if text_artifact.is_none() {
+                    *text_artifact = store.and_then(|s| {
+                        ziagent_memory::put_artifact(&*s.0, text.as_bytes(), "text/plain; charset=utf-8").ok()
+                    });
+                }
+                // Never replace the only readable copy of a user message with an excerpt.
+                if text_artifact.is_none() { continue; }
+                (text, PROJECTION_USER_CAP, None)
+            },
             DisplayItem::Tool { result: Some(text), text_artifact, .. } => (text, PROJECTION_RESULT_CAP, Some(text_artifact)),
             _ => continue,
         };
@@ -840,6 +846,7 @@ fn project_entry_or_expanded(
         }
         Arc::make_mut(&mut proj.items).push(DisplayItem::User {
             text: "__ZIAGENT_COMPACTED__".into(),
+            text_artifact: None,
             sent_ms: None,
             message_id: None,
             client_id: None,
@@ -929,6 +936,7 @@ fn project_entry_or_expanded(
                     .filter(|&ms| ms != 0 && entry.is_users_own());
                 Arc::make_mut(&mut proj.items).push(DisplayItem::User {
                     text,
+                    text_artifact: None,
                     sent_ms,
                     message_id,
                     client_id,

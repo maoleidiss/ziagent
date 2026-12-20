@@ -1376,16 +1376,15 @@ pub fn upsert_bot_on_disk(workspace: &Path, req: BotUpsertRequest) -> Result<Bot
     if let Some(vg) = req.verify_gate {
         prof.verify_gate = Some(vg);
     }
+    let defaults = crate::compaction::CompactionOptions::default();
+    crate::compaction::validate_thresholds(
+        req.compaction_summary_percent.unwrap_or(defaults.summary_percent),
+        req.compaction_keep_percent.unwrap_or(defaults.keep_percent),
+    )?;
     if let Some(sp) = req.compaction_summary_percent {
-        if !(60..=120).contains(&sp) {
-            return Err("compaction_summary_percent 须在 60..=120 之间".into());
-        }
         prof.compaction_summary_percent = Some(sp);
     }
     if let Some(kp) = req.compaction_keep_percent {
-        if !(1..=40).contains(&kp) {
-            return Err("compaction_keep_percent 须在 1..=40 之间".into());
-        }
         prof.compaction_keep_percent = Some(kp);
     }
     if req.replace_overrides {

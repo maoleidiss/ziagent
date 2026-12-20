@@ -242,6 +242,15 @@ pub(super) fn record_compacted_ui(
     if replaced.is_empty() || rt.store.has::<SpawnedBy>(agent) {
         return;
     }
+    // A complete durable aside supersedes the transient prefix, including old
+    // summaries. Do not keep another Arc to each hydrated tool result indefinitely.
+    if rt.store.get::<Conversation>(agent).is_some_and(|conv| {
+        conv.asides().rev().any(|(_, a)| a.kind == memory::COMPACTED && a.after == Some(sid)
+            && a.value["replaced_entries"].as_array().is_some_and(|v| !v.is_empty()))
+    }) {
+        rt.store.remove::<CompactionUiCache>(agent);
+        return;
+    }
     if !rt.store.has::<CompactionUiCache>(agent) {
         rt.store.insert(agent, CompactionUiCache::default());
     }
@@ -908,10 +917,7 @@ pub(crate) fn configure_defaults(
         options.model = model;
     }
     if prev_summary != Some(summary) || prev_keep != Some(keep) {
-        rt.store.remove::<CompactionCooldown>(agent);
-        rt.store.remove::<SpeculativeAttempted>(agent);
-        rt.store.remove::<PostCompletionAttempted>(agent);
-        rt.store.remove::<PrecomputedSummary>(agent);
+        invalidate_compaction_plan(rt, agent);
     }
 }
 
@@ -955,10 +961,20 @@ pub(crate) fn sync_global_policy(
             options.keep_percent = default_keep;
         }
     }
+    invalidate_compaction_plan(rt, agent);
+}
+
+fn invalidate_compaction_plan(rt: &mut Runtime, agent: Entity) {
     rt.store.remove::<CompactionCooldown>(agent);
     rt.store.remove::<SpeculativeAttempted>(agent);
     rt.store.remove::<PostCompletionAttempted>(agent);
     rt.store.remove::<PrecomputedSummary>(agent);
+    if rt.store.get_resource::<PendingCompactions>()
+        .and_then(|pending| pending.0.get(&agent))
+        .is_some_and(|p| p.speculative && !p.holds_turn)
+    {
+        engine::cancel(rt, agent);
+    }
 }
 
 pub(crate) fn set_options(
@@ -996,7 +1012,9 @@ pub(crate) fn set_options(
         prefs.keep_percent = Some(v);
     }
     rt.store.insert(agent, prefs);
-    rt.store.remove::<CompactionCooldown>(agent);
+    if (current.summary_percent, current.keep_percent) != (next_summary, next_keep) {
+        invalidate_compaction_plan(rt, agent);
+    }
     let options = rt.store.resource_mut::<CompactionOptions>();
     options.auto_compact = true;
     options.summary_percent = next_summary;
@@ -1029,9 +1047,11 @@ pub(crate) fn set_context_limit(
         .get::<CompactionPreferences>(agent)
         .cloned()
         .unwrap_or_default();
-    prefs.context_limit = parsed;
-    rt.store.insert(agent, prefs);
-    rt.store.remove::<CompactionCooldown>(agent);
+    if prefs.context_limit != parsed {
+        prefs.context_limit = parsed;
+        rt.store.insert(agent, prefs);
+        invalidate_compaction_plan(rt, agent);
+    }
     Ok(())
 }
 

@@ -87,7 +87,9 @@ extension MobileNotifierDomainActions on MobileNotifier {
       final page = local ?? await client.loadHistoryBefore(sessionId, beforeIndex: view.itemsOffset);
       if (_disposed || hid != _activeHostId) return;
       final latest = _st.sessions[sessionId];
-      if (latest == null || latest.itemsOffset != view.itemsOffset || latest.eventRevision != view.eventRevision) return;
+      // 不再以 eventRevision 为守卫：忙碌流式时其高频递增会把合法更早页整页丢弃；
+      // 坐标系重置（压缩快照）必然改变 itemsOffset 绝对坐标且总数不回退，由此拦截过期页。
+      if (latest == null || latest.itemsOffset != view.itemsOffset || latest.totalItems < page.totalItems) return;
       final merged = latest.prependHistoryPage(pageOffset: page.itemsOffset, totalCount: page.totalItems, pageItems: page.items);
       if (identical(merged, latest)) throw StateError('历史页未衔接');
       _emit(_st.copyWith(sessions: _upsertAndPruneSessions(_st.sessions, sessionId, merged)));

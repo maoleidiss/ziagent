@@ -1,6 +1,6 @@
 # ZiAgent v7 实测问题细化与全面优化方案（含 `tool_summary` / `session recall` 与桌面端流畅度）
 
-> **来源**：基于会话 `e0afaa45-cb69-459b-8626-269ddaac6d03` 第一人称 v7 实测报告（`Z:\优质harness参考\pi-main\capability-audit-010613.md`）及用户对类 agy `tool_summary` + 检索型 `session recall` 与本机桌面端流畅度的专题优化需求。  
+> **来源**：基于第一人称 v7 实测报告及用户对 `tool_summary`、检索型 `session recall` 与桌面端流畅度的专题优化需求。
 > **状态**：已被分级版本化前缀方案（`2eece18`，`ziagent.base.v18` 起）取代，本文保留为历史设计稿；常驻工具名单以 `prefix_contract_tests` 与 `docs/governance/tools.md` 当前口径为准。
 > **治理红线（历史）**：严守 9 常驻工具前缀（名称/顺序不变）、禁动态 `effort`、无数据库零审批、生产源码预算 ≤ 240,000 行（当前 234,046 行）、999 轮超长任务与 7 天稳态红线、6 链协议同步与自动两步提交/升版规范。
 

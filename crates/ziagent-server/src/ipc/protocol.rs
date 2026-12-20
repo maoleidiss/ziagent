@@ -573,6 +573,8 @@ pub enum IpcPush {
     },
     Patch {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stable_history: Option<bool>,
         patch: Box<ViewPatch>,
     },
     CatalogChanged {

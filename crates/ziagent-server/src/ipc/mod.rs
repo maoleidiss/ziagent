@@ -790,6 +790,8 @@ async fn stream_session_deltas(
     tail_limit: Option<usize>,
 ) {
     let mut prev: Option<Arc<View>> = None;
+    // Only revisions, never retain a second full view. Compare only on window resets.
+    let mut sent_revs: Option<Arc<Vec<u64>>> = None;
     let mut window_start: Option<usize> = None;
     let mut slice_cache = WindowSliceCache::default();
     let mut seq = 0u64;
@@ -826,12 +828,20 @@ async fn stream_session_deltas(
                         delta.base_seq = seq;
                     }
                 }
+                let start = win_next.session.items_offset;
+                let revs = raw_next.session.item_revs.as_ref();
+                let stable_history = (start > 0 && matches!(patch, ViewPatch::Snapshot { .. }))
+                    .then(|| sent_revs.as_ref().zip(revs).is_some_and(|(old, new)| {
+                        old.len() <= new.len() && start <= old.len() && old[..start] == new[..start]
+                    }));
                 let Ok(frame) = encode_frame(&IpcPush::Patch {
                     session_id: session_id.clone(),
+                    stable_history,
                     patch: Box::new(patch),
                 }) else { return };
                 permit.send(frame);
                 seq += 1;
+                sent_revs = revs.cloned();
                 prev = Some(win_next);
             }
         }

@@ -193,20 +193,23 @@ try {
         $SymbolsDir = Join-Path $MobileDir "build\app\outputs\symbols"
         $apkArgs += @("--release", "--obfuscate", "--split-debug-info=$SymbolsDir")
     }
-    & flutter @apkArgs
-    if ($LASTEXITCODE -ne 0) { throw "flutter build apk 失败" }
+    if ($Debug) {
+        & flutter @apkArgs --no-pub
+        if ($LASTEXITCODE -ne 0) { throw "flutter build apk 失败" }
+    } else {
+        . (Join-Path $PSScriptRoot 'flutter-release.ps1')
+        Invoke-ReleaseFlutter (Get-Command flutter).Source $apkArgs
+    }
 } finally {
     Pop-Location
 }
 
 $Mode = if ($Debug) { "debug" } else { "release" }
 $ApkDir = Join-Path $MobileDir "build\app\outputs\flutter-apk"
-$BuiltApks = Get-ChildItem -Path $ApkDir -Filter "app-*.apk" -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*$Mode.apk" }
-if ($BuiltApks) {
-    foreach ($apk in $BuiltApks) {
-        $SizeMb = [math]::Round($apk.Length / 1MB, 2)
-        Write-Host "BUILD OK: $($apk.FullName) ($SizeMb MB)"
-    }
-} else {
-    Write-Host "APK 构建完成，产物位于 $ApkDir"
+$names = if ($SplitPerAbi) { foreach ($a in $Abis) { "app-$a-$Mode.apk" } } else { "app-$Mode.apk" }
+foreach ($name in $names) {
+    $apk = Get-Item -LiteralPath (Join-Path $ApkDir $name)
+    if (!$Debug) { Assert-ReleaseApk $apk.FullName $RepoRoot }
+    $SizeMb = [math]::Round($apk.Length / 1MB, 2)
+    Write-Host "BUILD OK: $($apk.FullName) ($SizeMb MB)"
 }

@@ -1,0 +1,18 @@
+name: Public source checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  clean-source:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check public Git blobs and blank configuration
+        run: python -X utf8 scripts/public_snapshot.py --public
+      - name: Check architecture and generated files
+        run: python -X utf8 scripts/maint-map.py audit --strict
+      - name: Test installation in a temporary directory
+        shell: powershell
+        run: ./scripts/setup/test-setup.ps1

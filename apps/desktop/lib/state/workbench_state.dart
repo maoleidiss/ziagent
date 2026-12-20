@@ -151,6 +151,10 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     unawaited(c.preconnect(sessionId: sid, modelReference: modelReference).catchError((_) {}));
   }
 
+  // 仅在历史坐标系真正变化时作废在途分页。顺序以同一订阅的推送序号为准。
+  final Map<String, int> _historyEpochs = {};
+  final Map<String, (int, int)> _historyStreams = {};
+
   Future<bool> loadMoreHistory(String sessionId, {int limit = 60}) async {
     final c = _client;
     final cur = state.sessions[sessionId];
@@ -159,13 +163,16 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     }
     _historyLoadingSids.add(sessionId);
     try {
-      // 预取页命中（页尾与当前窗口起点相接）直接应用，滑到顶零等待；未命中才现取。
+      final epoch = _historyEpochs[sessionId] ?? 0;
+      // 预取页命中（页尾与当前窗口起点相接且总数坐标一致）直接应用，滑到顶零等待；未命中才现取。
       final cached = _prefetchedHistoryPage.remove(sessionId);
-      final page = (cached != null && cached.rev == cur.eventRevision && cached.itemsOffset + cached.items.length == cur.itemsOffset)
+      final page = (cached != null && cached.itemsOffset + cached.items.length == cur.itemsOffset && cached.totalItems == cur.totalItems)
           ? (itemsOffset: cached.itemsOffset, totalItems: cached.totalItems, items: cached.items)
           : await c.loadHistoryBefore(sessionId, beforeIndex: cur.itemsOffset, limit: limit.clamp(1, 96));
       final latest = state.sessions[sessionId];
-      if (latest == null || latest.itemsOffset != cur.itemsOffset || latest.eventRevision != cur.eventRevision || c != _client) return false;
+      // 坐标系失效只看快照代次：忙碌流式期间 eventRevision 高频递增，旧守卫会把整页误丢；
+      // 压缩后的尾窗快照已递增代次并改变 itemsOffset，足以拦截过期页，尾部追加不改变更早页绝对下标。
+      if (latest == null || latest.itemsOffset != cur.itemsOffset || (_historyEpochs[sessionId] ?? 0) != epoch || c != _client) return false;
       final merged = latest.prependHistoryPage(
         pageOffset: page.itemsOffset,
         totalCount: page.totalItems,
@@ -193,12 +200,13 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     if (c == null || cur == null || !cur.hasEarlierHistory || _historyLoadingSids.contains(sessionId)) {
       return;
     }
+    final epoch = _historyEpochs[sessionId] ?? 0;
     final cached = _prefetchedHistoryPage[sessionId];
-    if (cached != null && cached.rev == cur.eventRevision && cached.itemsOffset + cached.items.length == cur.itemsOffset) return;
+    if (cached != null && cached.itemsOffset + cached.items.length == cur.itemsOffset && cached.totalItems == cur.totalItems) return;
     try {
       final page = await c.loadHistoryBefore(sessionId, beforeIndex: cur.itemsOffset, limit: 96);
       final latest = state.sessions[sessionId];
-      if (page.items.isEmpty || c != _client || latest?.eventRevision != cur.eventRevision || latest?.itemsOffset != cur.itemsOffset) return;
+      if (page.items.isEmpty || c != _client || latest == null || latest.itemsOffset != cur.itemsOffset || (_historyEpochs[sessionId] ?? 0) != epoch) return;
       _prefetchedHistoryPage.remove(sessionId);
       if (_prefetchedHistoryPage.length >= 4) _prefetchedHistoryPage.remove(_prefetchedHistoryPage.keys.first);
       _prefetchedHistoryPage[sessionId] = (rev: cur.eventRevision, itemsOffset: page.itemsOffset, totalItems: page.totalItems, items: page.items);
@@ -442,6 +450,8 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     _workspaceDebounce?.cancel();
     unawaited(_workspaceWatch?.cancel()); _workspaceWatch = null;
     unawaited(_patchSub?.cancel()); _patchSub = null;
+    _historyStreams.clear();
+    _prefetchedHistoryPage.clear();
     unawaited(_catSub?.cancel()); _catSub = null;
     unawaited(_modelCatSub?.cancel()); _modelCatSub = null;
     unawaited(_groupSub?.cancel()); _groupSub = null;
@@ -1117,6 +1127,10 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     final daemonEnv = <String, String>{
       'MIMALLOC_EAGER_COMMIT': '0',
       'MIMALLOC_ARENA_EAGER_COMMIT': '0',
+      // A smaller initial arena avoids the 1 GiB reservation's metadata on
+      // Windows. It can grow on demand; this is not a memory limit.
+      if (Platform.isWindows && !Platform.environment.containsKey('MIMALLOC_ARENA_RESERVE'))
+        'MIMALLOC_ARENA_RESERVE': '64MiB',
       'MIMALLOC_PURGE_DECOMMITS': '1',
       'MIMALLOC_PURGE_DELAY': '0',
       'ZIAGENT_INSTANCE': ?inst,
@@ -1301,6 +1315,16 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
 
   void _onPatch(ZiIpcPatchEvent event) {
     final kind = event.patch['kind']?.toString();
+    final header = kind == 'delta' ? event.patch['delta'] : event.patch;
+    final previous = _historyStreams[event.sessionId];
+    final epoch = header is Map ? header['subscription_epoch'] : null;
+    final seq = header is Map ? header['seq'] : null;
+    final consecutive = epoch is int && seq is int && previous == (epoch, seq - 1);
+    if (epoch is int && seq is int) {
+      _historyStreams[event.sessionId] = (epoch, seq);
+    } else {
+      _historyStreams.remove(event.sessionId);
+    }
     final map = Map<String, SessionStateView>.of(state.sessions);
     final prevSession = map[event.sessionId];
     var tsMap = state.sessionUpdatedMs;
@@ -1316,7 +1340,17 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
           defaultCatalog: state.defaultModelCatalog,
           defaultProviders: state.defaultProviders,
         );
-        map[event.sessionId] = snap;
+        final reuse = consecutive && event.patch['stable_history'] == true && prevSession != null &&
+            prevSession.sessionId == snap.sessionId && prevSession.itemsOffset < prevSession.serverItemsOffset &&
+            snap.itemsOffset > prevSession.itemsOffset && snap.itemsOffset <= prevSession.itemsOffset + prevSession.items.length;
+        if (reuse) {
+          map[event.sessionId] = snap.prependHistoryPage(pageOffset: prevSession.itemsOffset,
+              totalCount: snap.totalItems, pageItems: prevSession.items);
+        } else {
+          map[event.sessionId] = snap;
+          _prefetchedHistoryPage.remove(event.sessionId);
+          _historyEpochs[event.sessionId] = (_historyEpochs[event.sessionId] ?? 0) + 1;
+        }
         if (snap.lastRequestMs > 0) {
           tsMap = Map<String, int>.of(tsMap)..[event.sessionId] = snap.lastRequestMs;
         }
@@ -1872,6 +1906,7 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
           _clearWakeError(sid);
           return;
         } catch (e) {
+          if (c != _client || !state.openTabs.contains(sid)) return;
           lastError = e;
           // 后端已按 0-RAM 休眠驱逐，透明按磁盘名称 / Bot 键 / 目录清单重新挂接并订阅。
         }
@@ -2282,6 +2317,24 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     if (c == null) return;
     final prevSid = (!state.split.hasAnyExtra && state.activeGroupId == null) ? state.activeSessionId : null;
     if (sessionId != null && sessionId.isNotEmpty) {
+      final saved = state.savedSessions.where((e) => e.sessionId == sessionId).firstOrNull;
+      if (saved != null && !state.sessions.containsKey(sessionId)) {
+        // 目录已有后端 ID：立即选中等待快照的标签，不构造会话正文。唤醒负责目录兜底及 ID 重映射。
+        _locallyClosedTabs.remove(sessionId);
+        _localTabOpenedAtMs[sessionId] = DateTime.now().millisecondsSinceEpoch;
+        _eligibleAutoRetrySids.add(sessionId);
+        state = state.copyWith(
+          sessionNames: _mapWith(state.sessionNames, sessionId, saved.name),
+          sessionWorkspaces: saved.workspace.isEmpty ? null : _mapWith(state.sessionWorkspaces, sessionId, saved.workspace),
+          sessionUpdatedMs: saved.updatedMs <= 0 ? null : _mapWith(state.sessionUpdatedMs, sessionId, saved.updatedMs),
+        );
+        // 先登记在途唤醒，让 selectSession 的可见性检查复用同一订阅；迟到的 ACK 不改变焦点。
+        final wake = _wakeHibernatedSession(sessionId);
+        selectSession(sessionId);
+        await _restoreDraftIntoState(sessionId, name: saved.name, workspace: saved.workspace);
+        await wake;
+        return;
+      }
       // 无条件先订阅：活动会话/休眠会话由守护进程内按会话索引直接唤醒并多点同步，
       // 这是任意窗口点顶部/左侧标签秒开的主路径。重启后本地会话视图尚未回填时
       // 若先走「打开」全量建连会被在途占用误伤并弹窗失败（截图问题）。订阅失败
@@ -2303,10 +2356,7 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     if (prevSid != null && openedSid != null) {
       unawaited(_disposeUnusedNewSessionIfLeaving(prevSid, stayingOnSid: openedSid));
     }
-    if (openedSid != null && !state.sessions.containsKey(openedSid) && !state.hibernatedTitles.containsKey(openedSid)) {
-      // 确保订阅通道存在（open_or_attach 之前若已有订阅/竞态可补救）
-      unawaited(c.subscribe(openedSid).catchError((_) {}));
-    }
+    // _registerOpenedSession 已等待订阅 ACK，首帧异步到达，不能据此再次订阅并替换刚建立的流。
   }
 
   @override
@@ -2526,7 +2576,7 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
           title: knownTitle,
           updatedMs: lastMs,
           isOpen: false,
-          sessionId: null,
+          sessionId: sessionId,
           workspace: tabWs,
           sessionDir: tabSessionDir,
         ),

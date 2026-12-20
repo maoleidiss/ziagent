@@ -24,6 +24,34 @@ fn ptc_settles_mixed_reads_without_dropping_later_jobs() {
     finish_live(&mut s);
     let hist = serde_json::to_string(&model.requests().last().unwrap().chat_history).unwrap();
     assert!(hist.contains("16|14|sync failure|rejected|true|ok"), "{hist}");
+    assert!(!hist.contains("Single-call ptc wrap"), "mapSettled fan-out is not a single call");
+    s.shutdown().unwrap();
+}
+
+#[test]
+fn batching_hint_targets_repeated_tiny_batches_not_healthy_parallel_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turns = Vec::new();
+    for (batch, size) in [2, 2, 2, 2, 8, 8, 8, 8].into_iter().enumerate() {
+        let mut calls = Vec::new();
+        for i in 0..size {
+            let path = format!("{batch}-{i}.txt");
+            std::fs::write(dir.path().join(&path), "ok").unwrap();
+            calls.push(MockStreamEvent::tool_call(&format!("r{batch}-{i}"), "read", json!({"path":path})));
+        }
+        calls.push(MockStreamEvent::final_response_with_default_usage());
+        turns.push(calls);
+    }
+    turns.push(text_turn("done"));
+    let model = MockCompletionModel::from_stream_turns(turns);
+    let mut s = open_live(dir.path(), model.clone());
+    s.submit("read files").unwrap();
+    finish_live(&mut s);
+    // Later requests retain the earlier hint in their history. Count actual occurrences, not requests.
+    let counts: Vec<_> = model.requests().iter()
+        .map(|req| serde_json::to_string(&req.chat_history).unwrap().matches("Batching hint:").count())
+        .collect();
+    assert_eq!(counts, [0, 0, 0, 0, 1, 1, 1, 1, 1]);
     s.shutdown().unwrap();
 }
 
@@ -70,7 +98,7 @@ fn context_prefix_frozen_permanent_tools_and_desktop_ui_gate() {
     s.shutdown().unwrap();
 }
 
-/// v26：一条 ptc 脚本只跑 1–10 个子调用时，运行时遥测记下真实子调用数，
+/// 一条 ptc 脚本只跑 1–12 个子调用时，运行时遥测记下真实子调用数，
 /// 质量层据此在下一轮点名「这批读取/搜索本该同轮原生并发」，而不是继续放任小批量包装。
 #[test]
 fn small_batch_ptc_reports_subcalls_and_nudges_native_batching() {

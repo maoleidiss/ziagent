@@ -117,14 +117,16 @@ impl SessionIndexDb {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.count() == 0
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM sessions)", [], |r| r.get(0))
+            .unwrap_or(true)
     }
 
     /// 按会话标识取目录行。
     pub fn get(&self, session_id: &str) -> Option<SessionIndexRow> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT session_id, directory, workspace, name, title, updated_ms, source, log_len, log_mtime_ms \
                  FROM sessions WHERE session_id = ?1",
             )
@@ -138,7 +140,7 @@ impl SessionIndexDb {
     /// 全部目录行（启动灌入内存索引/元数据缓存时用）。
     pub fn load_all(&self) -> Vec<SessionIndexRow> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut stmt) = conn.prepare(
+        let Ok(mut stmt) = conn.prepare_cached(
             "SELECT session_id, directory, workspace, name, title, updated_ms, source, log_len, log_mtime_ms \
              FROM sessions ORDER BY updated_ms DESC",
         ) else {
@@ -207,11 +209,12 @@ impl SessionIndexDb {
             return;
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = conn.execute(
+        let Ok(mut stmt) = conn.prepare_cached(
             "INSERT INTO session_docs(session_id, title, summary, updated_ms) VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, summary=excluded.summary, updated_ms=excluded.updated_ms",
-            params![session_id, title, summary, updated_ms as i64],
-        );
+             ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, summary=excluded.summary, updated_ms=excluded.updated_ms \
+             WHERE title<>excluded.title OR summary<>excluded.summary OR updated_ms<>excluded.updated_ms",
+        ) else { return };
+        let _ = stmt.execute(params![session_id, title, summary, updated_ms as i64]);
     }
 
     pub fn load_doc_summaries(&self) -> HashMap<String, String> {
@@ -282,6 +285,12 @@ mod tests {
         let before = db.conn.lock().unwrap().total_changes();
         db.upsert(&row("sid-1", "/ws/.ziagent/sessions/name-1", "新标题"));
         assert_eq!(db.conn.lock().unwrap().total_changes(), before);
+        db.upsert_doc("sid-1", "新标题", "摘要", 42);
+        let before = db.conn.lock().unwrap().total_changes();
+        db.upsert_doc("sid-1", "新标题", "摘要", 42);
+        assert_eq!(db.conn.lock().unwrap().total_changes(), before);
+        db.upsert_doc("sid-1", "新标题", "新摘要", 42);
+        assert_eq!(db.load_doc_summaries()["sid-1"], "新摘要");
         let got = db.get("sid-1").expect("row by sid");
         assert_eq!(got.title, "新标题");
         assert_eq!(got.log_mtime_ms, 9);

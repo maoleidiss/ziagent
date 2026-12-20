@@ -20,22 +20,24 @@ fn effective_can_delegate(requested: bool, child_depth: usize) -> bool {
     requested && child_depth < MAX_DELEGATION_DEPTH
 }
 
-/// Unset budget fields stay unset: an omitted budget means no artificial ceiling -
-/// the agent runs until it finishes, and context growth is handled by compaction
-/// instead of a call/token cap. Explicit budgets are respected verbatim.
-fn with_role_default_budget(budget: Budget, _profile: &str, _life: &str) -> Budget {
-    budget
-}
-
 fn normalize_scope(scope: &str) -> String {
-    let cleaned: String = scope.trim().replace('\\', "/");
-    let cleaned = cleaned.strip_suffix("/**").unwrap_or(&cleaned);
-    cleaned.trim_end_matches('/').to_owned()
+    let path = scope.trim().replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in path.strip_suffix("/**").unwrap_or(&path).split('/') {
+        match part {
+            "" | "." => continue,
+            ".." if parts.last().is_some_and(|p| *p != "..") => { parts.pop(); }
+            _ => parts.push(part),
+        }
+    }
+    let mut normalized = parts.join("/");
+    if path.starts_with('/') { normalized.insert(0, '/'); }
+    if cfg!(windows) { normalized.make_ascii_lowercase(); }
+    normalized
 }
 
 fn scope_contains(outer: &str, inner: &str) -> bool {
-    let (o, i) = (normalize_scope(outer), normalize_scope(inner));
-    !o.is_empty() && (o == i || i.starts_with(&format!("{o}/")))
+    !outer.is_empty() && (outer == inner || inner.strip_prefix(outer).is_some_and(|s| s.starts_with('/')))
 }
 
 /// Parallel batch siblings must own disjoint file sets; overlap is prefix-aware
@@ -57,23 +59,12 @@ mod delegation_admission_tests {
     }
 
     #[test]
-    fn role_default_budget_only_when_unset() {
-        let b = with_role_default_budget(Budget::default(), "explore", "temporary");
-        assert_eq!(b.max_model_calls, None);
-        let b = with_role_default_budget(Budget::default(), "implementer", "temporary");
-        assert_eq!(b.max_model_calls, None);
-        let b = with_role_default_budget(Budget::default(), "general", "fork");
-        assert_eq!(b.max_model_calls, None);
-        let explicit = Budget { max_model_calls: Some(5), ..Default::default() };
-        let b = with_role_default_budget(explicit, "explore", "temporary");
-        assert_eq!(b.max_model_calls, Some(5));
-    }
-
-    #[test]
     fn write_scope_overlap_is_prefix_aware() {
+        assert_eq!(normalize_scope(r".\crates\x\..\a/**"), "crates/a");
+        assert_eq!(normalize_scope("A//src") == normalize_scope("a/src"), cfg!(windows));
         assert!(scopes_overlap(&["crates/a".into()], &["crates/a/b.rs".into()]));
         assert!(!scopes_overlap(&["crates/a".into()], &["crates/ab".into()]));
-        assert!(scopes_overlap(&["crates/**".into()], &["crates/a".into()]));
+        assert!(scopes_overlap(&[normalize_scope("crates/**")], &["crates/a".into()]));
         assert!(!scopes_overlap(&[], &["crates/a".into()]));
     }
 }
@@ -88,13 +79,16 @@ pub(super) fn handle_spawn(
             return Err("batch_tasks supports at most 16 shards per call".into());
         }
         // Contract-first: parallel writers in one batch must declare disjoint write_scope.
+        let scopes: Vec<Vec<_>> = batch.iter().map(|task| {
+            task.write_scope.iter().map(|path| normalize_scope(path)).collect()
+        }).collect();
         for i in 0..batch.len() {
             for j in (i + 1)..batch.len() {
-                if scopes_overlap(&batch[i].write_scope, &batch[j].write_scope) {
+                if scopes_overlap(&scopes[i], &scopes[j]) {
                     return Err(format!(
-                        "write_scope overlap between shards {} and {}: parallel writers must declare disjoint file sets (contract-first); merge them into one shard or split the files",
-                        batch[i].handle.as_deref().unwrap_or("?"),
-                        batch[j].handle.as_deref().unwrap_or("?")
+                        "write_scope overlap between shards {} ({}) and {} ({}): merge them or split the files",
+                        i + 1, batch[i].handle.as_deref().unwrap_or("unnamed"),
+                        j + 1, batch[j].handle.as_deref().unwrap_or("unnamed")
                     ));
                 }
             }
@@ -314,7 +308,7 @@ fn spawn_single(
         .clone()
         .or_else(|| seed.as_ref().map(|s| s.profile.clone()))
         .unwrap_or_else(|| "general".into());
-    let budget = with_role_default_budget(budget, &profile_name, life);
+    // No implicit role cap: preserve the caller's budget, including omitted fields.
     let mut role = profile(&workspace, &profile_name)?;
     let soul_notes = bot_folder
         .as_ref()

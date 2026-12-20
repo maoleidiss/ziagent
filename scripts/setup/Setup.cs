@@ -48,6 +48,13 @@ static class SetupProgram
             dir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
 #endif
             if (uninstall) { Uninstall(dir, silent, noShortcuts); return 0; }
+            if (!Environment.Is64BitOperatingSystem)
+                throw new IOException("此安装包适用于 64 位 Windows，无法在 32 位系统上运行。");
+            if (dir == null && DefaultDir.StartsWith(@"%LOCALAPPDATA%\", StringComparison.OrdinalIgnoreCase))
+            {
+                var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrWhiteSpace(local)) dir = Path.Combine(local, DefaultDir.Substring(15));
+            }
             if (silent)
             {
                 string warning = Install(dir ?? DefaultDir, noLaunch, null, noShortcuts);
@@ -90,7 +97,10 @@ static class SetupProgram
     static string Target(string dir)
     {
         if (string.IsNullOrWhiteSpace(dir)) throw new IOException("请指定安装文件夹。");
-        string target = Path.GetFullPath(Environment.ExpandEnvironmentVariables(dir));
+        string expanded = Environment.ExpandEnvironmentVariables(dir.Trim());
+        if (System.Text.RegularExpressions.Regex.IsMatch(expanded, @"%[^%\\/]+%"))
+            throw new IOException("安装目录含有未配置的环境变量，请选择具体的文件夹。");
+        string target = Path.GetFullPath(expanded);
         string root = Path.GetPathRoot(target);
         target = target.TrimEnd('\\', '/');
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -340,10 +350,18 @@ static class SetupProgram
                     k.SetValue("NoModify", 1, Microsoft.Win32.RegistryValueKind.DWord);
                     k.SetValue("NoRepair", 1, Microsoft.Win32.RegistryValueKind.DWord);
                 }
-                CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "ZiAgent.lnk"), exe, target);
-                CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "ZiAgent Desktop.lnk"), exe, target);
             }
-            catch (Exception ex) { warnings.Add("未能完成卸载注册或创建快捷方式：" + ex.Message); }
+            catch (Exception ex) { warnings.Add("未能完成卸载注册：" + ex.Message); }
+            foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs })
+            {
+                try
+                {
+                    var path = Environment.GetFolderPath(folder, Environment.SpecialFolderOption.Create);
+                    if (string.IsNullOrEmpty(path)) throw new IOException("系统未提供此文件夹。");
+                    CreateShortcut(Path.Combine(path, folder == Environment.SpecialFolder.Programs ? "ZiAgent Desktop.lnk" : "ZiAgent.lnk"), exe, target);
+                }
+                catch (Exception ex) { warnings.Add("未能创建快捷方式（" + folder + "）：" + ex.Message); }
+            }
         }
         if (!noLaunch)
         {
@@ -351,7 +369,11 @@ static class SetupProgram
             {
                 var psi = new ProcessStartInfo(exe) { WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), UseShellExecute = true };
                 using (var process = Process.Start(psi))
-                    if (process == null || process.WaitForExit(1000)) throw new IOException("应用启动后立即退出，请检查系统运行库。");
+                {
+                    if (process == null) throw new IOException("系统未能启动应用。");
+                    if (process.WaitForExit(1000) && process.ExitCode != 0)
+                        throw new IOException("启动失败（0x" + process.ExitCode.ToString("X8") + "）。请检查安全软件隔离记录并重新安装完整安装包；若仍缺少运行库，请安装微软 Visual C++ x64 运行库。");
+                }
             }
             catch (Exception ex) { warnings.Add("未能启动 ZiAgent Desktop：" + ex.Message); }
         }

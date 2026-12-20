@@ -11,7 +11,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/live/{mod,config,actions,projection}.rs`、`src/command_service.rs` | `LiveSession`、`SessionView`、`DisplayItem`、统一 Slash/API `CommandService` |
-| `src/prompts.rs`、`src/native_tools.rs`、`src/capabilities.rs`、`src/builtin_capabilities.rs` | `ziagent.base.v33` 公共正文、Tier-0 常驻工具与按需延迟能力目录（`tool_search`） |
+| `src/prompts.rs`、`src/native_tools.rs`、`src/capabilities.rs`、`src/builtin_capabilities.rs` | `ziagent.base.v34` 公共正文、Tier-0 常驻工具与按需延迟能力目录（`tool_search`） |
 | `src/agents/{mod,spawn,wait_handoff,lifecycle,bot_store}.rs`、`src/agent_comms.rs`、`src/group_collab.rs` | 子代理 `spawn`/`fork`/`batch_tasks`、任务板/Handoff、Bot v3 持久化与群聊协作 |
 | `src/compaction/{mod,engine,context_ctl}.rs`、`src/strategies/{mod,research,goal,eval}.rs`、`src/todo.rs`、`src/quality.rs` | 四层上下文压缩/溢出自愈、`/plan`/`/explore`/`/swarm`/`/goal`、`/todo` 与质量门禁 |
 | `src/scripts.rs`、`src/script_engine.rs`、`src/script_guest.js` | 嵌入式 `rquickjs` `ptc` 执行器与 HarnessMM `chain(steps)` 守卫图 |

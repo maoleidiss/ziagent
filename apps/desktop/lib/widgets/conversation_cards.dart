@@ -44,8 +44,22 @@ class _UserPromptBubbleState extends ConsumerState<_UserPromptBubble> {
     super.dispose();
   }
 
-  void _copyPrompt() {
-    Clipboard.setData(ClipboardData(text: widget.item.text));
+  Future<String?> _originalText() async {
+    final item = widget.item;
+    final art = item.textArtifact;
+    if (art == null) return item.text;
+    final sid = widget.sessionId;
+    final notifier = ref.read(workbenchProvider.notifier);
+    final text = sid == null ? null : await notifier.readTimelineText(sid, art).catchError((Object _) => null);
+    if (!mounted || widget.item != item || widget.sessionId != sid) return null;
+    if (text == null) notifier.showToast(widget.prefs.language == 'en' ? 'Cannot load full message' : '暂时无法读取消息全文');
+    return text;
+  }
+
+  Future<void> _copyPrompt() async {
+    final text = await _originalText();
+    if (!mounted || text == null) return;
+    Clipboard.setData(ClipboardData(text: text));
     ref.read(workbenchProvider.notifier).showToast('已复制提示词');
     _copyTimer?.cancel();
     setState(() => _copied = true);
@@ -54,10 +68,12 @@ class _UserPromptBubbleState extends ConsumerState<_UserPromptBubble> {
     });
   }
 
-  void _startEdit() {
+  Future<void> _startEdit() async {
+    final text = await _originalText();
+    if (!mounted || text == null) return;
     _editCtrl.value = TextEditingValue(
-      text: widget.item.text,
-      selection: TextSelection.collapsed(offset: widget.item.text.length),
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
     );
     setState(() {
       _editing = true;

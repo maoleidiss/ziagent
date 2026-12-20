@@ -38,13 +38,13 @@ proj/
 
     test('windows absolute root is preserved in joined paths', () {
       final nodes = ziParseDirTree(r'''
-Z:\ZiAgent\proj
+X:\fixture\proj
 ├── lib
 │   └── main.dart
 └── pubspec.yaml
 ''', '');
       expect(nodes, isNotNull);
-      expect(nodes![2].relPath, 'Z:/ZiAgent/proj/lib/main.dart');
+      expect(nodes![2].relPath, 'X:/fixture/proj/lib/main.dart');
     });
 
     test('real code and plain prose are not treated as trees', () {

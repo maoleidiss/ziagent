@@ -41,5 +41,5 @@
 3. **自动提交 + 升版 + 自动推送（两步法）**：
    - **步骤 A（代码自动提交）**：验证通过后直接自动提交功能/修复改动（无需等待人工手动提交，避免污染工作区），获取真实提交短哈希 `<sha>`。
    - **步骤 B（升版 + 带 Git 号更新日志自动提交并自动推送）**：紧接着递增对应端版本号（`apps/desktop/pubspec.yaml`、`Runner.rc`、`scripts/sync_open_design.py` + `--strings-only`、`settings_overlay.dart`；涉及移动端同步更新 `apps/mobile/pubspec.yaml` 与 `view_settings.dart`），在 `CHANGELOG.md` 顶部追加结构化版本日志——**必须包含：版本号、日期、对应 Git 短哈希 `<sha>`、具体更新内容、修改的问题清单**——随后自动生成提交 `chore(release): Desktop vX.XX.X (+Mobile vX.Y.Z) [<sha>]`。
-   - **步骤 C（自动本地推送）**：提交后一律自动执行 `git push` 推送当前分支——已配置网络远端时推远端；尚未绑定网络远端时推本地裸仓 remote `local`（`Z:\ziagent-local-remote.git`，仓库根同盘同级目录），实现本地自动推送闭环；**绝不自动强推（`--force`）、擅自合并或破坏性清理**。
+   - **步骤 C（自动本地推送）**：提交后一律自动执行 `git push` 推送当前分支——已配置网络远端时推远端；尚未绑定网络远端时推本地裸仓 remote `local`，实现本地自动推送闭环；**绝不自动强推（`--force`）、擅自合并或破坏性清理**。
    - **步骤 D（构建、直接替换重启验证，用户更新闭环）**：升版提交后必须真正构建并**直接替换重启到最新版**：运行 `scripts/install-ziagent.ps1 -Desktop -Offline -Serve -Relaunch`（纯 UI 改动可用 `-DesktopOnly`；脚本自更新脱离分支会停止占用中的旧进程、替换 `current` 并自动重启到新版）。核验 `~/.ziagent/desktop/current/` 中 `ziagent_desktop.exe` 的 FileVersion 与 `pubspec.yaml` 版本完全一致、桌面与开始菜单快捷方式均指向 `current`，并确认重启后的进程确为新版。**不得只用 `-Stage` 暂存 pending 就宣告完成；确需先暂存时，构建完成后必须立即执行 pending 的替换重启（或重跑 `-Relaunch`），不得留给用户手动退出**（历史教训：多次只提交不构建、或只暂存不替换，导致用户端仍是旧版并复现已修问题）。**只改源码与版本号、未替换重启到新版，不算完成更新。**

@@ -1526,7 +1526,8 @@ class SessionStateView {
     final nextPartialReasoning = d.containsKey('partial_reasoning_append') ? '$partialReasoningSummary${_str(d['partial_reasoning_append'])}' : pick('partial_reasoning_summary', partialReasoningSummary, _str);
     // 本地镜像滑窗：条目过多时裁剪最旧条目保留尾窗，偏移同步递增；
     // 向上翻页经 LoadHistoryBefore 按 itemsOffset 回补，功能与显示不变。
-    if (nextItems.length > 700) {
+    // 手动回补的前缀归阅读窗口管理，流式心跳不能把正在阅读的历史裁回尾窗。
+    if (nextItems.length > 700 && (isSnapshot || itemsOffset >= serverItemsOffset)) {
       final drop = nextItems.length - 400;
       nextItems = nextItems.sublist(drop);
       nextItemsOffset += drop;
@@ -1542,7 +1543,7 @@ class SessionStateView {
       contextLimitOverride: pick('context_limit_override', contextLimitOverride, _asNullableInt),
       autoCompact: true,
       compactionSummaryPercent: pickInt('compaction_summary_percent', compactionSummaryPercent).clamp(60, 100),
-      compactionKeepPercent: pickInt('compaction_keep_percent', compactionKeepPercent),
+      compactionKeepPercent: pickInt('compaction_keep_percent', compactionKeepPercent).clamp(1, 40),
       modelCatalog: pick('model_catalog', modelCatalog, (v) => _mapList(v, ModelCatalogEntry.fromMap)),
       configuredProviders: pick('configured_providers', configuredProviders, (v) => _mapList(v, ProviderCatalogEntry.fromMap)),
       effort: pick('effort', effort, _optStr),
