@@ -167,6 +167,10 @@ fn non_empty<'a>(raw: Option<&'a str>, msg: &str) -> Result<&'a str, String> {
     raw.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| msg.into())
 }
 
+fn configured_round_limit() -> u32 {
+    ziagent_harness::agents::get_bot_settings().unwrap_or_default().default_group_round_limit
+}
+
 fn normalize_bot_ref(mut r: BotRef) -> BotRef {
     r.scope = if r.scope.trim() == "project" { "project" } else { "global" }.into();
     r.name = r.name.trim().to_owned();
@@ -351,10 +355,7 @@ impl GroupOrchestrator {
         if !members.iter().any(|m| m.key() == coordinator.key()) {
             return Err("统筹 Bot 必须是群成员之一".into());
         }
-        let default_limit = ziagent_harness::agents::get_bot_settings()
-            .map(|s| s.default_group_round_limit)
-            .unwrap_or(8);
-        let auto_round_limit = req.auto_round_limit.unwrap_or(default_limit).clamp(2, 999);
+        let auto_round_limit = req.auto_round_limit.unwrap_or_else(configured_round_limit).clamp(2, 999);
         let now = group_store::now_ms();
         let short_id = uuid::Uuid::new_v4().simple().to_string();
         let id = format!("grp_{}", &short_id[..12]);

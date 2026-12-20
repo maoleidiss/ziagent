@@ -37,6 +37,81 @@ async fn event_hub_push_control_and_c_abi_safety() {
 }
 
 #[test]
+fn inactive_batch_waits_for_timeout_and_foreground_snapshot() {
+    let client = MobileNetClient::new_loopback_for_test();
+    client.events.push_all("before");
+    client.set_ui_active(false);
+    client.events.push_all("background");
+    assert!(client.poll_batch(1, 0, 32).is_empty());
+    assert_eq!(client.poll_batch(0, 0, 32), ["before", "background"]);
+    let start = Instant::now();
+    assert!(client.poll_batch(1, 60, 32).is_empty());
+    assert!(start.elapsed() >= Duration::from_millis(45));
+    std::thread::scope(|s| {
+        let reader = s.spawn(|| client.poll_batch(1, 5000, 32));
+        std::thread::sleep(Duration::from_millis(30));
+        client.set_ui_active(true);
+        let batch = reader.join().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&batch[0]).unwrap()["type"], "telemetry");
+        assert!(start.elapsed() < Duration::from_secs(3));
+    });
+}
+
+#[tokio::test]
+async fn resume_without_ui_snapshot_does_not_inherit_background_revision() {
+    let client = MobileNetClient::new_loopback_for_test();
+    *client.config.lock().await = Some(serde_json::from_value(json!({
+        "peer_endpoint_id":"a", "device_token":"fixture"
+    })).unwrap());
+    client.subscribe_session_with_rev(Some("s".into()), Some(21)).await;
+    let (tx, mut rx) = mpsc::channel(2);
+    assert_eq!(client.prepare_push(0, &tx).await.unwrap().known_rev, Some(21));
+    client.subscribe_session(Some("s".into())).await;
+    assert!(rx.try_recv().unwrap()["known_rev"].is_null());
+    assert_eq!(client.prepare_push(0, &tx).await.unwrap().known_rev, None);
+}
+
+#[tokio::test]
+async fn push_eof_reuses_quic_and_backs_off_until_authenticated() {
+    let (server, ..) = MobileNetClient::bind_endpoint(true, None).await.unwrap();
+    let (phone, ..) = MobileNetClient::bind_endpoint(true, None).await.unwrap();
+    let (outgoing, incoming) = tokio::join!(
+        phone.connect(server.addr(), ZI_MOBILE_ALPN),
+        async { server.accept().await.unwrap().await.unwrap() }
+    );
+    let conn = outgoing.unwrap();
+    let client = Arc::new(MobileNetClient::new_loopback_for_test());
+    let peer = server.id().to_string();
+    *client.config.lock().await = Some(serde_json::from_value(json!({
+        "peer_endpoint_id":peer, "device_token":"fixture"
+    })).unwrap());
+    client.conns.lock().await.insert(peer, conn.clone());
+    *client.conn.lock().await = Some(conn.clone());
+    let me = client.clone();
+    let supervisor = tokio::spawn(async move { me.supervisor_loop().await });
+    for min_wait in [0, 200, 430] {
+        let start = Instant::now();
+        let (mut send, _recv) = tokio::time::timeout(Duration::from_secs(3), incoming.accept_bi()).await.unwrap().unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(min_wait));
+        assert!(!client.telemetry().state.eq("connected"));
+        assert_eq!(client.conn.lock().await.as_ref().unwrap().stable_id(), conn.stable_id());
+        if min_wait == 430 {
+            ziagent_iroh_wire::write_len_prefixed_json(&mut send, &json!({"type":"hello"})).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while client.telemetry().state != "connected" { tokio::task::yield_now().await; }
+            }).await.unwrap();
+            client.set_ui_active(false);
+            client.set_ui_active(true);
+            assert!(conn.close_reason().is_none());
+        }
+        send.finish().unwrap();
+    }
+    supervisor.abort();
+    let _ = supervisor.await;
+    client.disconnect().await;
+}
+
+#[test]
 fn merge_direct_addrs_fresh_first_dedup_cap() {
     let merged = merge_direct_addrs(
         &["1.1.1.1:1".to_owned(), "2.2.2.2:2".to_owned()],

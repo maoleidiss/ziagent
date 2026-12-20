@@ -25,8 +25,7 @@ impl LiveSession {
         self.providers_view = providers_view;
         self.catalog_view = catalog_view;
         let auto_compact = true;
-        let summary_percent = config.compaction_summary_percent.unwrap_or(90);
-        let keep_percent = config.compaction_keep_percent.unwrap_or(5);
+        let (summary_percent, keep_percent) = config.compaction_thresholds();
         let compaction_model = config.compaction_model.clone();
         let worker_model = config.worker_model.clone();
         self.models = Some(config.clone());
@@ -83,16 +82,9 @@ impl LiveSession {
         clear_summary: bool,
         clear_keep: bool,
     ) {
-        let default_summary = self
-            .models
-            .as_ref()
-            .and_then(|m| m.compaction_summary_percent)
-            .unwrap_or(90);
-        let default_keep = self
-            .models
-            .as_ref()
-            .and_then(|m| m.compaction_keep_percent)
-            .unwrap_or(5);
+        let (default_summary, default_keep) = self.models.as_ref()
+            .map(ziagent_provider::ModelConfig::compaction_thresholds)
+            .unwrap_or_else(|| (default_compaction_summary_percent(), default_compaction_keep_percent()));
         let rt = self.harness.rt_mut();
         crate::compaction::sync_global_policy(
             rt,
@@ -116,14 +108,7 @@ impl LiveSession {
                     && b.name == crate::agents::DEFAULT_BOT_NAME)
             });
         if !is_custom_bot {
-            if let Some(pref) = self
-                .harness
-                .rt_mut()
-                .store
-                .get_mut::<ModelPreferences>(self.agent)
-            {
-                pref.effort = None;
-            }
+            // 全局只占第四层，热更新不能擦掉会话显式档位或 unset。
             let _ = self.resolve_request_effort(None);
         }
     }

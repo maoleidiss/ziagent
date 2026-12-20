@@ -369,7 +369,7 @@ pub fn install(rt: &mut Runtime) {
         .register_saved_component::<TodoList>("ziagent_harness::todo::TodoList", ForkRule::Copy);
     rt.tools.register_stateful::<TodoArgs>(
         "todo",
-        "Manage staged To-Do plans: `set` to create/reorder steps (supports multiple concurrent `in_progress` steps, `depends_on`, and `parallel_group`), `update` to upsert/remove dynamically, `get`/`clear` to inspect or reset. Safe to batch alongside initial `read`/`search` calls; when finishing the last step, batch `todo(update)` with your last tool call or answer directly instead of spending a standalone turn solely to mark the last item completed.",
+        "Shared To-Do plan. Root: set/reorder, rename, remove or clear. All: get or update steps (unknown id needs title). Supports parallel in_progress, depends_on and parallel_group. Batch with initial reads or final checks; no standalone closeout needed.",
         ToolOptions {
             footprint_fn: Some(|args| match args.get("action").and_then(Value::as_str) {
                 Some("get") => Touches::Reads(Scope::Paths(vec![])),
@@ -526,6 +526,9 @@ fn on_todo(
             Ok(json!({"cleared": true, "revision": next.revision}))
         }
         TodoAction::Set => {
+            if caller != root {
+                return Ok(todo_reply(Err("shared root plan: use get then update your assigned step, not set".into())));
+            }
             let Some(items) = args.items.filter(|v| !v.is_empty()) else {
                 return Ok(todo_reply(Err("action=\"set\" requires non-empty items".into())));
             };
@@ -577,6 +580,9 @@ fn on_todo(
             let mut next = rt.store.get::<TodoList>(root).cloned().unwrap_or_default();
             let caller_id = agent_id(rt, caller);
             let is_root = caller == root;
+            if !is_root && (!removals.is_empty() || args.title.is_some()) {
+                return Ok(todo_reply(Err("shared root plan: update your step without removing steps or renaming the plan".into())));
+            }
             if let Some(title) = args.title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
                 next.title = title;
             }

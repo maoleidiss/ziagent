@@ -73,7 +73,8 @@ class _ZiViewBotState extends ConsumerState<ZiViewBot> with ZiMobileChatPageMixi
   // Group 创建/编辑弹窗状态
   bool _groupSheetOpen = false;
   String? _editingGroupId, _coordinatorKey;
-  int _groupAutoRounds = 32;
+  final _roundCtrl = TextEditingController();
+  final _roundFocus = FocusNode();
   final _grpNameCtrl = TextEditingController();
   final _grpNameFocus = FocusNode();
   final Set<String> _selectedBotKeys = {};
@@ -111,10 +112,10 @@ class _ZiViewBotState extends ConsumerState<ZiViewBot> with ZiMobileChatPageMixi
 
   @override
   void dispose() {
-    for (final c in [_topicRenameCtrl, _rosterSearchCtrl, _botNameCtrl, _botSlugCtrl, _botTaglineCtrl, _botPromptCtrl, _botSkillsCtrl, _botWsCtrl, _botStartersCtrl, _botCtxCtrl, _botMaxOutCtrl, _botCompactSummaryCtrl, _botCompactKeepCtrl, _botConstraintsCtrl, _grpNameCtrl]) {
+    for (final c in [_topicRenameCtrl, _rosterSearchCtrl, _botNameCtrl, _botSlugCtrl, _botTaglineCtrl, _botPromptCtrl, _botSkillsCtrl, _botWsCtrl, _botStartersCtrl, _botCtxCtrl, _botMaxOutCtrl, _botCompactSummaryCtrl, _botCompactKeepCtrl, _botConstraintsCtrl, _grpNameCtrl, _roundCtrl]) {
       c.dispose();
     }
-    for (final f in [_topicRenameFocus, _rosterSearchFocus, _botNameFocus, _botSlugFocus, _botTaglineFocus, _botPromptFocus, _botSkillsFocus, _botWsFocus, _botStartersFocus, _botCtxFocus, _botMaxOutFocus, _botCompactSummaryFocus, _botCompactKeepFocus, _botConstraintsFocus, _grpNameFocus]) {
+    for (final f in [_topicRenameFocus, _rosterSearchFocus, _botNameFocus, _botSlugFocus, _botTaglineFocus, _botPromptFocus, _botSkillsFocus, _botWsFocus, _botStartersFocus, _botCtxFocus, _botMaxOutFocus, _botCompactSummaryFocus, _botCompactKeepFocus, _botConstraintsFocus, _grpNameFocus, _roundFocus]) {
       f.dispose();
     }
     super.dispose();
@@ -172,7 +173,7 @@ class _ZiViewBotState extends ConsumerState<ZiViewBot> with ZiMobileChatPageMixi
       _groupSheetOpen = true;
       _editingGroupId = existing?.group.id;
       _grpNameCtrl.text = existing?.group.name ?? '';
-      _groupAutoRounds = existing?.group.autoRoundLimit ?? 32;
+      _roundCtrl.text = (existing?.group.autoRoundLimit ?? ref.read(mobileProvider).botSettings.defaultGroupRoundLimit).toString();
       _selectedBotKeys.clear();
       if (existing != null) {
         _selectedBotKeys.addAll(existing.group.members.map((m) => m.key));
@@ -239,14 +240,16 @@ class _ZiViewBotState extends ConsumerState<ZiViewBot> with ZiMobileChatPageMixi
 
   Future<void> _submitGroupSheet(List<BotSummaryView> bots) async {
     final name = _grpNameCtrl.text.trim(), notifier = ref.read(mobileProvider.notifier);
+    final rounds = int.tryParse(_roundCtrl.text.trim(), radix: 10);
+    if (rounds == null || rounds < 2 || rounds > 999) { notifier.showToast('请输入 2–999 之间的整数'); return; }
     if (name.isEmpty || _selectedBotKeys.length < 2) { notifier.showToast('请填写群名并至少选择 2 个 Bot'); return; }
     final members = [for (final b in bots) if (_selectedBotKeys.contains(b.key)) BotRefView(scope: b.scope, name: b.name)];
     if (members.length < 2) return;
     final coord = members.firstWhere((m) => m.key == _coordinatorKey, orElse: () => members.first);
     if (_editingGroupId != null) {
-      await notifier.updateGroupChat(_editingGroupId!, name: name, members: members, coordinator: coord, autoRoundLimit: _groupAutoRounds);
+      await notifier.updateGroupChat(_editingGroupId!, name: name, members: members, coordinator: coord, autoRoundLimit: rounds);
     } else {
-      await notifier.createGroupChat(name: name, members: members, coordinator: coord, autoRoundLimit: _groupAutoRounds);
+      await notifier.createGroupChat(name: name, members: members, coordinator: coord, autoRoundLimit: rounds);
     }
     if (mounted) setState(() => _groupSheetOpen = false);
   }

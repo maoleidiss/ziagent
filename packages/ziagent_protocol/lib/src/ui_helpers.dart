@@ -469,8 +469,8 @@ String ziAutoBotSlug(String display) {
   }
   final sumRaw = rawCompactSummary.trim();
   final compactSum = int.tryParse(sumRaw);
-  if (err == null && sumRaw.isNotEmpty && (compactSum == null || compactSum < 60 || compactSum > 120)) {
-    err = en ? 'Auto-compact trigger % must be 60–120' : '自动压缩触发阈值须在 60–120 之间';
+  if (err == null && sumRaw.isNotEmpty && (compactSum == null || compactSum < 60 || compactSum > 100)) {
+    err = en ? 'Auto-compact trigger % must be 60–100' : '自动压缩触发阈值须在 60–100 之间';
   }
   final keepRaw = rawCompactKeep.trim();
   final compactKeep = int.tryParse(keepRaw);

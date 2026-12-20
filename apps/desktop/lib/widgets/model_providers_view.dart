@@ -46,9 +46,9 @@ class _FetchedModelsDialogState extends ConsumerState<_FetchedModelsDialog> {
   Widget build(BuildContext context) {
     final p = widget.palette;
     final en = widget.lang == 'en';
-    final wb = ref.watch(workbenchProvider);
+    final providers = ref.watch(workbenchProvider.select((w) => w.adminProviders));
     ModelProviderAdminView? prov;
-    for (final item in wb.adminProviders) {
+    for (final item in providers) {
       if (item.id == widget.providerId) prov = item;
     }
     final fetched = prov?.fetchedModels ?? const <String>[];
@@ -128,13 +128,13 @@ class _FetchedModelsDialogState extends ConsumerState<_FetchedModelsDialog> {
               const Spacer(),
               ZiButton(label: ZiStrings.tr(widget.lang, 'models.provider.fetchedAddAll'), variant: ZiButtonVariant.secondary, palette: p, onTap: _adding ? null : () => setState(() => _selected.addAll(fetched.where((id) => !addedIds.contains(id))))),
               const SizedBox(width: 8),
-              ZiButton(label: _adding ? (en ? 'Adding…' : '添加中…') : (en ? 'Add selected' : '添加已选') + ' (' + selectedVisible.toString() + ')', variant: ZiButtonVariant.primary, palette: p, enabled: selectedVisible > 0 && !_adding, onTap: selectedVisible == 0 || _adding
+              ZiButton(label: _adding ? (en ? 'Adding…' : '添加中…') : "${en ? 'Add selected' : '添加已选'} ($selectedVisible)", variant: ZiButtonVariant.primary, palette: p, enabled: selectedVisible > 0 && !_adding, onTap: selectedVisible == 0 || _adding
                   ? null
                   : () async {
                       setState(() => _adding = true);
                       final notifier = ref.read(workbenchProvider.notifier);
                       await notifier.addFetchedModels(providerId: widget.providerId, requestIds: _selected.where((id) => !addedIds.contains(id)).toList());
-                      if (mounted) Navigator.of(context).pop();
+                      if (context.mounted) Navigator.of(context).pop();
                     }),
             ]),
           ]),
@@ -144,7 +144,8 @@ class _FetchedModelsDialogState extends ConsumerState<_FetchedModelsDialog> {
 }
 
 class ZiModelProvidersView extends ConsumerStatefulWidget {
-  const ZiModelProvidersView({super.key, required this.palette, required this.lang});
+  const ZiModelProvidersView({super.key, required this.palette, required this.lang, this.startAdding = false});
+  final bool startAdding;
 
   final ZiDesignPalette palette;
   final String lang;
@@ -159,7 +160,7 @@ class _ZiModelProvidersViewState extends ConsumerState<ZiModelProvidersView> {
   String? _syncedBaseUrl;
   String? _syncedName;
   ZiModelProtocol? _syncedProtocol;
-  bool _addingProvider = false;
+  late bool _addingProvider = widget.startAdding;
 
   final _newNameCtrl = TextEditingController();
   final _newNameFocus = FocusNode();
@@ -1477,7 +1478,7 @@ class _ZiModelProvidersViewState extends ConsumerState<ZiModelProvidersView> {
         ? m.id == resolved.id
         : (shortEffective.isNotEmpty && (m.id == shortEffective || m.requestId == shortEffective || (m.displayName != null && m.displayName == shortEffective)));
     final unsetLabel = ZiStrings.tr(lang, 'models.item.unset');
-    final effCtx = m.contextLength ?? (wb.adminDefaultContextWindow == 700000 ? m.builtinContextLength : null);
+    final effCtx = m.contextLength ?? (wb.adminDefaultContextWindow == 400000 ? m.builtinContextLength : null);
     final ctxText = m.contextLength != null ? '${ziFormatCompactTokenCount(m.contextLength)} (${ZiStrings.tr(lang, 'models.item.perModelTag')})' : (effCtx != null ? '${ziFormatCompactTokenCount(effCtx)} (models.dev)' : ZiStrings.tr(lang, 'models.item.followsGlobal', {'limit': ziFormatCompactTokenCount(wb.adminDefaultContextWindow)}));
     final effOut = m.effectiveMaxOutputTokens;
     final outText = m.maxOutputTokens != null ? ziFormatCompactTokenCount(m.maxOutputTokens, unset: unsetLabel) : (m.builtinMaxOutputTokens != null ? '${ziFormatCompactTokenCount(m.builtinMaxOutputTokens)} (models.dev)' : unsetLabel);

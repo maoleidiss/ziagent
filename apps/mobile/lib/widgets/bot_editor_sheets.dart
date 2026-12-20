@@ -287,9 +287,9 @@ extension _BotEditorSheetsExt on _ZiViewBotState {
                                     ]),
                                     const SizedBox(height: 12),
                                     Row(children: [
-                                      Expanded(child: _field('压缩触发 % (60–120)', _botCompactSummaryCtrl, _botCompactSummaryFocus, p, placeholder: '90')),
+                                      Expanded(child: _field('压缩触发 % (60–100)', _botCompactSummaryCtrl, _botCompactSummaryFocus, p, placeholder: '95')),
                                       const SizedBox(width: 10),
-                                      Expanded(child: _field('保留尾比 % (1–40)', _botCompactKeepCtrl, _botCompactKeepFocus, p, placeholder: '5')),
+                                      Expanded(child: _field('保留尾比 % (1–40)', _botCompactKeepCtrl, _botCompactKeepFocus, p, placeholder: '8')),
                                     ]),
                                     const SizedBox(height: 12),
                                     _secLabel('输出风格与停机前验证门控', p),
@@ -387,17 +387,7 @@ extension _BotEditorSheetsExt on _ZiViewBotState {
                   ],
                   _field('群聊名称', _grpNameCtrl, _grpNameFocus, p),
                   const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      _secLabel('自动协同上限轮次', p),
-                      const Spacer(),
-                      for (final rLimit in const [8, 16, 32, 64, 999])
-                        Padding(
-                          padding: const EdgeInsets.only(left: 5),
-                          child: _chip('$rLimit 轮', selected: _groupAutoRounds == rLimit, p: p, onTap: () => _mutate(() => _groupAutoRounds = rLimit)),
-                        ),
-                    ],
-                  ),
+                  _field('自动协同轮次上限（2–999）', _roundCtrl, _roundFocus, p, placeholder: '999'),
                   const SizedBox(height: 14),
                   _secLabel('选择成员 Bot（至少 2 个）', p),
                   const SizedBox(height: 8),

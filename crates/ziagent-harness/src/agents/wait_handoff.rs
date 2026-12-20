@@ -167,7 +167,7 @@ fn compact_wait_view(mut v: Value, arts: Vec<crate::evidence::ArtifactSource>) -
 
 pub(super) fn wait_target_view(rt: &Runtime, caller: Entity, target: &WaitTarget) -> Value {
     if let Some(entity) = target.entity.filter(|&e| rt.store.has::<Agent>(e)) {
-        let v = view(rt, entity);
+        let v = receipt_view(rt, entity);
         let arts = collect_agent_artifacts(rt, entity);
         return compact_wait_view(v, arts);
     }

@@ -232,6 +232,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   bool allow_a11y = false;
   bool allow_new_window = false;
   bool gpu_preview = false;
+  bool web_preview = false;
   bool pending_applied = false;
   std::string cli_instance;
   std::string cli_local_dir;
@@ -241,6 +242,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       allow_a11y = true;
     } else if (arg == "--gpu-preview") {
       gpu_preview = true;
+    } else if (arg.rfind("--open-preview=", 0) == 0) {
+      web_preview = arg == "--open-preview=browser" || arg == "--open-preview=game";
     } else if (arg == "--new-window") {
       allow_new_window = true;
     } else if (arg == "--pending-applied") {
@@ -304,10 +307,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   InitNativeLogger();
   InstallNativeCrashHandler();
 
-  // GPU preview windows (HTML/game only) opt into ANGLE D3D11; every other
-  // window keeps the SwiftShader software compositor (zero GPU by default).
-  // WebView2 child processes inherit this env, so the texture bridge and the
-  // browser process agree on the D3D11 device in GPU preview windows.
+  // Even a stray --gpu-preview must never enable D3D11 in the main window.
+  gpu_preview = gpu_preview && allow_new_window && web_preview;
   if (gpu_preview) {
     _putenv_s("ANGLE_DEFAULT_PLATFORM", "d3d11");
   } else {

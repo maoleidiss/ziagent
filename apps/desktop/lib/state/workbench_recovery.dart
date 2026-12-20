@@ -174,7 +174,14 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   Map<String, int> get _localTabOpenedAtMs;
   Timer? _tabsPersistTimer;
   bool _tabsPersistDirty = false; // 恢复期改动被守卫拦下时置位，收尾立刻补写不丢弃。
-  Timer? _uiStatePersistTimer;
+  WindowSettings? _uiStore;
+  SettingsMap? _lastUi;
+  bool _modelGuideSeen = false;
+
+  void _rememberModelGuide() {
+    _modelGuideSeen = true;
+    _sharedUi()?.change(const {}, const {'model_guide_seen': true}, immediate: true);
+  }
   bool _restoringSessionState = false;
   // 启动恢复未完成标记：冷启动后连接守护进程耗时数秒，期间首帧焦点/可见性事件
   // 会触发 _flushAllPersistenceSync；若此时按空的初始状态写盘，会把 tabs.json
@@ -257,8 +264,9 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   void _resetDraftRecoveryForBackendSwitch() {
     _tabsPersistTimer?.cancel();
     _tabsPersistTimer = null;
-    _uiStatePersistTimer?.cancel();
-    _uiStatePersistTimer = null;
+    _uiStore?.dispose();
+    _uiStore = null;
+    _lastUi = null;
     _stopDrafts();
     _draftIndex.clear();
     _draftIndexLoaded = false;
@@ -272,8 +280,9 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   void _disposeRecoveryResources() {
     _tabsPersistTimer?.cancel();
     _tabsPersistTimer = null;
-    _uiStatePersistTimer?.cancel();
-    _uiStatePersistTimer = null;
+    _uiStore?.dispose();
+    _uiStore = null;
+    _lastUi = null;
     _stopDrafts();
     unawaited(_disconnectSub?.cancel());
     _disconnectSub = null;
@@ -596,62 +605,72 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
     return null;
   }
 
+  SettingsMap _uiSnapshot() => {
+    'sidebar_visible': state.sidebarVisible,
+    'sidebar_width': state.sidebarWidth,
+    'sidebar_group_mode': state.sidebarGroupMode,
+    'sidebar_nav_mode': state.sidebarNavMode,
+    'sidebar_group_expanded': state.sidebarGroupExpanded,
+    'pinned_session_keys': state.pinnedSessionKeys.toList(),
+    'hidden_project_workspaces': state.hiddenProjectWorkspaces.toList(),
+  };
+
+  WindowSettings? _sharedUi() {
+    final dir = resolveDraftsDir();
+    if (dir == null) return null;
+    if (_uiStore != null) return _uiStore;
+    final store = _uiStore = WindowSettings(File('${dir.path}${Platform.pathSeparator}ui_state.json'), (raw) {
+      if (!ref.mounted || dir.path != resolveDraftsDir()?.path) return;
+      final ui = _parseUiState(raw);
+      final next = state.copyWith(
+        sidebarVisible: ui.sidebarVisible, sidebarWidth: ui.sidebarWidth,
+        sidebarGroupMode: ui.sidebarGroupMode, sidebarNavMode: ui.sidebarNavMode,
+        sidebarGroupExpanded: ui.sidebarGroupExpanded, pinnedSessionKeys: ui.pinnedSessionKeys,
+        hiddenProjectWorkspaces: ui.hiddenProjectWorkspaces,
+      );
+      final before = _uiSnapshot();
+      if (raw.keys.any((key) => before.containsKey(key) && jsonEncode(raw[key]) != jsonEncode(before[key]))) state = next;
+      _lastUi = _uiSnapshot();
+    });
+    ref.onDispose(store.dispose);
+    unawaited(store.start());
+    return store;
+  }
+
   @override
   void _scheduleUiStatePersist({bool immediate = false}) {
-    if (ZiWindowBridge.isSecondaryWindow || resolveDraftsDir() == null) return;
-    _uiStatePersistTimer?.cancel();
-    if (immediate) {
-      _uiStatePersistTimer = null;
-      _flushUiStateSync();
-      return;
-    }
-    _uiStatePersistTimer = Timer(const Duration(milliseconds: 120), () {
-      _uiStatePersistTimer = null;
-      _flushUiStateSync(asyncWrite: true);
-    });
+    final store = _sharedUi();
+    final next = _uiSnapshot();
+    store?.change(_lastUi ?? {}, next, immediate: immediate);
+    _lastUi = next;
   }
 
-  void _flushUiStateSync({bool asyncWrite = false}) {
-    if (ZiWindowBridge.isSecondaryWindow) return;
-    final dir = resolveDraftsDir();
-    if (dir == null) return;
-    try {
-      dir.createSync(recursive: true);
-      final file = File('${dir.path}${Platform.pathSeparator}ui_state.json');
-      final encoded = jsonEncode({
-        'version': 1,
-        'sidebar_visible': state.sidebarVisible,
-        'sidebar_width': state.sidebarWidth,
-        'sidebar_group_mode': state.sidebarGroupMode,
-        'sidebar_nav_mode': state.sidebarNavMode,
-        'sidebar_group_expanded': state.sidebarGroupExpanded,
-        'pinned_session_keys': state.pinnedSessionKeys.toList(),
-        'hidden_project_workspaces': state.hiddenProjectWorkspaces.toList(),
-      });
-      if (asyncWrite) {
-        unawaited(_atomicWriteAsync(file, encoded));
-      } else {
-        _atomicWriteSync(file, encoded);
-      }
-    } catch (e) {
-      DesktopLogger.warn('ui', 'Flush ui_state failed: $e');
+  void _flushOnBlur() {
+    // A focus transfer must not rewrite the entire tab/catalog cache synchronously.
+    unawaited(_uiStore?.flush());
+    for (final sid in _draftPending.keys.toList()) {
+      _draftPersistTimers.remove(sid)?.cancel();
+      if (!_draftWriting.containsKey(sid)) unawaited(_writeDraft(sid));
     }
   }
 
-  ({
-    bool? sidebarVisible,
-    double? sidebarWidth,
-    String? sidebarGroupMode,
-    String? sidebarNavMode,
-    Map<String, bool> sidebarGroupExpanded,
-    Set<String> pinnedSessionKeys,
-    Set<String> hiddenProjectWorkspaces,
-  }) _loadUiStateSync() {
-    final dir = resolveDraftsDir();
-    if (dir == null) {
-      return (sidebarVisible: null, sidebarWidth: null, sidebarGroupMode: null, sidebarNavMode: null, sidebarGroupExpanded: const {}, pinnedSessionKeys: const {}, hiddenProjectWorkspaces: const {});
-    }
-    final raw = _readJsonWithBackupSync(File('${dir.path}${Platform.pathSeparator}ui_state.json'));
+  Future<void> flushUiForTest() async => _uiStore?.flush();
+
+  _SidebarPrefs _loadUiStateSync() {
+    final store = _sharedUi();
+    final raw = store == null ? null : _readJsonWithBackupSync(store.file);
+    _modelGuideSeen = _modelGuideSeen || raw?['model_guide_seen'] == true;
+    final ui = _parseUiState(raw);
+    _lastUi = {
+      'sidebar_visible': ui.sidebarVisible ?? true, 'sidebar_width': ui.sidebarWidth ?? 254.0,
+      'sidebar_group_mode': ui.sidebarGroupMode ?? 'time', 'sidebar_nav_mode': ui.sidebarNavMode ?? 'sessions',
+      'sidebar_group_expanded': ui.sidebarGroupExpanded, 'pinned_session_keys': ui.pinnedSessionKeys.toList(),
+      'hidden_project_workspaces': ui.hiddenProjectWorkspaces.toList(),
+    };
+    return ui;
+  }
+
+  _SidebarPrefs _parseUiState(SettingsMap? raw) {
     if (raw == null) {
       return (sidebarVisible: null, sidebarWidth: null, sidebarGroupMode: null, sidebarNavMode: null, sidebarGroupExpanded: const {}, pinnedSessionKeys: const {}, hiddenProjectWorkspaces: const {});
     }
@@ -788,6 +807,7 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   Completer<void>? _draftIdle;
   Future<void> _flushBeforeDisconnect() async {
     _flushAllPersistenceSync(syncDrafts: false);
+    await _uiStore?.flush();
     if (_draftWriting.isNotEmpty) {
       final idle = _draftIdle ??= Completer<void>();
       await idle.future.timeout(const Duration(seconds: 1), onTimeout: () {});
@@ -797,8 +817,7 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   void _flushAllPersistenceSync({bool syncDrafts = true}) {
     _tabsPersistTimer?.cancel();
     _tabsPersistTimer = null;
-    _uiStatePersistTimer?.cancel();
-    _uiStatePersistTimer = null;
+    unawaited(_uiStore?.flush());
     for (final sid in List.of(_draftPending.keys)) {
       _draftPersistTimers.remove(sid)?.cancel();
       if (syncDrafts) {
@@ -808,7 +827,6 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
       }
     }
     _flushTabsSync();
-    _flushUiStateSync();
   }
 
   ({
@@ -1561,15 +1579,7 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
 
   void beginBootRestoreForTest() => _bootRestorePending = true;
 
-  ({
-    bool? sidebarVisible,
-    double? sidebarWidth,
-    String? sidebarGroupMode,
-    String? sidebarNavMode,
-    Map<String, bool> sidebarGroupExpanded,
-    Set<String> pinnedSessionKeys,
-    Set<String> hiddenProjectWorkspaces,
-  }) loadUiStateForTest() => _loadUiStateSync();
+  _SidebarPrefs loadUiStateForTest() => _loadUiStateSync();
 
   Future<void> restoreTabsForTest(ZiIpcClient client, SessionCatalog activeCat) async {
     await _restorePersistedTabsOnConnect(client, activeCat);
@@ -1581,3 +1591,13 @@ mixin _WorkbenchRecovery on Notifier<WorkbenchState>, _WorkbenchModelAdmin, _Wor
   Future<void> restoreDraftForTest(String sid, {bool refreshFromDisk = false}) =>
       _restoreDraftIntoState(sid, refreshFromDisk: refreshFromDisk);
 }
+
+typedef _SidebarPrefs = ({
+    bool? sidebarVisible,
+    double? sidebarWidth,
+    String? sidebarGroupMode,
+    String? sidebarNavMode,
+    Map<String, bool> sidebarGroupExpanded,
+    Set<String> pinnedSessionKeys,
+    Set<String> hiddenProjectWorkspaces,
+  });

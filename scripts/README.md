@@ -31,11 +31,14 @@ python -X utf8 scripts/maint-map.py impact auto_compact
 # 精简核心测试套件（core / rust / dart）
 python -X utf8 scripts/maint-map.py test core
 
-# 一键审计：200K 预算 + L0/L1 文档行数红线 + >1500 行巨型文件榜 + DAG 漂移 + 全栈 6 链协议 + 链接 + 核心测试精简门禁
+# 代理主动维护：同步图谱、模块索引和协议文档，再严格复核（不暂存）
+python -X utf8 scripts/maint-map.py audit --sync
+
+# 只读严格审计：DAG、6 链协议与快照、生成图谱漂移与维护文档链接
 python -X utf8 scripts/maint-map.py audit --strict
 ```
 
-> 可选自动刷新 Hook：运行 `git config core.hooksPath .githooks` 后，每次提交将静默刷新本地索引快照（不改动 Git 暂存区；源码指纹变化时 `ensure_fresh_atlas` 会写入已跟踪的 `docs/generated/repo-atlas.json`，提交后可能留下该文件的未暂存改动，属预期行为）。
+> 可选 Hook：启用 `.githooks` 后，提交后只刷新被忽略的本地图谱缓存，不会暂存文件。代理在源码变更后运行 `python -X utf8 scripts/maint-map.py graph --format sync`，检查生成的 Markdown 差异；用 `audit --strict` 验证再提交。
 
 ## 2. 桌面端构建、隔离热跑与零中断部署
 
@@ -94,7 +97,7 @@ scripts/linux/check-glibc-baseline.sh <path-to-ziagent-daemon> 2.35
 
 ### 6.1 WSL 一键部署发行包（按需下达，不内置安装包）
 
-Windows 桌面端「设置 → 运行后端」可把 Linux 守护进程一键部署进选定的 WSL 发行版（按发行版架构选包、仅缺失时同步本机配置）。发行包不打进 Windows 安装包，由维护者构建后发布到任意静态地址，桌面端首次需要时按索引下载并校验 sha256，之后走本地缓存：
+Windows 桌面端「设置 → 运行后端」可把 Linux 守护进程一键部署进选定的 WSL 发行版（仅部署匹配架构的守护进程，不复制本机配置或密钥）。发行包不打进 Windows 安装包，由维护者构建后发布到对应版本的 GitHub Release，桌面端首次需要时按索引下载并校验 sha256，之后走本地缓存：
 
 ```powershell
 # 借道默认 WSL 发行版交叉构建 x86_64 + aarch64（glibc 2.35 基线、双产物过门禁）并打包
@@ -102,7 +105,7 @@ scripts/build-wsl-backend.ps1             # 产物：dist\wsl-backend\{index.jso
 scripts/build-wsl-backend.ps1 -SkipBuild  # 只打包 dist\wsl-backend\<arch>\ziagent-daemon 现成产物
 ```
 
-桌面端解析顺序：环境变量 `ZIAGENT_WSL_BACKEND_DIR`（本地发行包目录，放 zip 或 `<arch>/ziagent-daemon`）→ 可执行文件同目录 `wsl-backends/` → 缓存 `~/.ziagent/cache/wsl-backends/` → 环境变量 `ZIAGENT_WSL_BACKEND_URL`（`index.json` 地址）按需下载。发布时把整个 `dist\wsl-backend` 目录放到静态托管并设置该环境变量即可。
+默认从 `https://github.com/maoleidiss/ziagent/releases/download/v<桌面版本>/index.json` 获取同版索引。发布时上传索引及两个架构的 ZIP，不要上传本机构建目录。可用 `ZIAGENT_WSL_BACKEND_DIR` 手动指定本地目录，或用 `ZIAGENT_WSL_BACKEND_URL` 指定 HTTPS 镜像。
 
 ## 7. 内部模块与门禁脚本（非独立入口）
 

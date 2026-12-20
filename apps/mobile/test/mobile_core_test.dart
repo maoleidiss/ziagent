@@ -4,10 +4,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ziagent_mobile/net/iroh_transport_client.dart';
 import 'package:ziagent_mobile/net/zi_net_ffi.dart';
 import 'package:ziagent_mobile/state/host_cache_store.dart';
+import 'package:ziagent_mobile/state/mobile_state.dart';
 import 'package:ziagent_protocol/ziagent_protocol.dart';
 
 class _FakeNetDriver implements ZiNetDriver {
@@ -16,6 +18,9 @@ class _FakeNetDriver implements ZiNetDriver {
   final serverBlobs = <String, Uint8List>{};
   ZiRpcResult Function(Uri)? onRequest;
   Completer<void>? blocked;
+  int changed = 0, configured = 0;
+  final subscriptions = <(String?, int?)>[];
+  LinkTelemetryView live = const LinkTelemetryView(state: 'connected', pathType: 'lan', rttMs: 12);
 
   @override
   Stream<Map<String, Object?>> get events => _events.stream;
@@ -25,15 +30,18 @@ class _FakeNetDriver implements ZiNetDriver {
   @override
   Future<void> configure(ZiLinkCredentials creds, {String? sessionId}) async {}
   @override
-  Future<void> configureMulti(ZiHostVault vault, {String? sessionId}) async {}
+  Future<void> configureMulti(ZiHostVault vault, {String? sessionId}) async { configured++; }
   @override
   Future<void> switchHost(String hostId, {String? sessionId}) async {}
   @override
   Future<void> disconnect() async {}
   @override
-  Future<void> networkChanged() async {}
+  Future<void> networkChanged() async { changed++; }
   @override
-  Future<void> subscribeSession(String? sessionId, {int? knownRev}) async { await blocked?.future; }
+  Future<void> subscribeSession(String? sessionId, {int? knownRev}) async {
+    subscriptions.add((sessionId, knownRev));
+    await blocked?.future;
+  }
   @override
   Future<void> unsubscribeSession(String sessionId) async {}
   @override
@@ -43,7 +51,7 @@ class _FakeNetDriver implements ZiNetDriver {
   @override
   Future<void> setUiActive(bool active) async {}
   @override
-  Future<LinkTelemetryView> telemetry() async => const LinkTelemetryView(state: 'connected', pathType: 'lan', rttMs: 12);
+  Future<LinkTelemetryView> telemetry() async => live;
   @override
   Future<ZiRpcResult> rpc(String method, String path, {Map<String, String> headers = const {}, Uint8List? body}) =>
       rpcToHost(null, method, path, headers: headers, body: body);
@@ -75,9 +83,67 @@ class _FakeNetDriver implements ZiNetDriver {
   Future<void> close() => _events.close();
 }
 
+class _PairedNotifier extends MobileNotifier {
+  @override
+  bool get skipAutoBootstrap => true;
+
+  @override
+  MobileAppState build() => super.build().copyWith(
+    credentials: const ZiLinkCredentials(peerEndpointId:'peer_1', deviceToken:'token', deviceId:'device', hostName:'PC'),
+    activeSessionId: 's',
+    sessions: {'s':SessionStateView.fromFullView({'session':{'session_id':'s'}, 'event_revision':3})},
+  );
+}
+
 void main() {
   ZiRpcResult ok(Object body) => ZiRpcResult(status: 200, contentType: 'application/json',
       body: body is Uint8List ? body : utf8.encode(jsonEncode(body)));
+
+  test('恢复复用现有拨号，连接确认后补足后台快照与订阅，短时再次恢复不漏同步', () async {
+    final dir = await Directory.systemTemp.createTemp('za-resume');
+    final cache = HostCacheStore(overrideDir:dir);
+    addTearDown(() async {
+      await cache.flush();
+      await dir.delete(recursive:true);
+    });
+    final d = _FakeNetDriver();
+    final transport = IrohTransportClient(driver:d);
+    addTearDown(transport.close);
+    final container = ProviderContainer(overrides:[
+      mobileTransportProvider.overrideWithValue(transport),
+      mobileHostCacheProvider.overrideWithValue(cache),
+      mobileProvider.overrideWith(_PairedNotifier.new),
+    ]);
+    addTearDown(container.dispose);
+    final notifier = container.read(mobileProvider.notifier)..wireClientStreamsForTest();
+    for (final state in ['connecting', 'reconnecting']) {
+      d.live = LinkTelemetryView(state:state);
+      await notifier.onAppResumed();
+      expect(container.read(mobileProvider).telemetry.state,state);
+    }
+    expect(d.calls,isEmpty);
+    expect((d.changed,d.configured),(0,0));
+    var rev = 7;
+    d.onRequest = (uri) => uri.path == '/v1/sessions/s'
+        ? ok({'session':{'session_id':'s'}, 'event_revision':rev})
+        : ok({});
+    d._events.add({'type':'telemetry','telemetry':{'state':'connected','peer_endpoint_id':'other'}});
+    await Future<void>.delayed(Duration.zero);
+    expect(d.calls,isEmpty);
+    d._events.add({'type':'telemetry','telemetry':{'state':'connected','peer_endpoint_id':'peer_1'}});
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(mobileProvider).activeSession?.eventRevision,7);
+    d.live = const LinkTelemetryView(state:'connected');
+    rev = 8;
+    await notifier.onAppResumed();
+    expect(container.read(mobileProvider).activeSession?.eventRevision,8);
+    expect(d.subscriptions,[('s',null),('s',null)]);
+    expect(d.calls.where((c) => c.path == '/v1/sessions'),hasLength(2));
+    expect((d.changed,d.configured),(0,0));
+    d.live = const LinkTelemetryView();
+    await notifier.onAppResumed();
+    expect((d.changed,d.configured),(0,1));
+  });
 
   test('控制流不返回也能取首屏；消息仅传当前输入与意图 ID', () async {
     final d = _FakeNetDriver()..blocked = Completer<void>();

@@ -26,7 +26,7 @@ import 'package:ziagent_desktop/widgets/conversation_pane.dart';
 import 'package:ziagent_desktop/widgets/episode_projection.dart';
 import 'package:ziagent_desktop/widgets/preview_diff_view.dart';
 import 'package:ziagent_desktop/widgets/preview_docx_write.dart';
-import 'package:ziagent_desktop/widgets/preview_terminal_model.dart';
+import 'package:ziagent_desktop/state/preview_terminal_model.dart';
 import 'package:ziagent_desktop/widgets/split_workspace.dart';
 import 'package:ziagent_desktop/widgets/zi_controls.dart';
 import 'package:ziagent_desktop/widgets/workbench_shell.dart';
@@ -378,22 +378,22 @@ void main() {
     const prefs = ZiThemePrefs();
     expect(prefs.showBottomBar, isTrue);
     expect(prefs.bottomElapsedAlways, isTrue);
-    expect(ZiThemePrefs.defaultBottomLeftItems, ['workdir']);
-    expect(ZiThemePrefs.defaultBottomRightItems, ['compactions', 'tokens', 'cache', 'speed', 'elapsed', 'cost']);
+    expect(ZiThemePrefs.defaultBottomLeftItems, ['workdir', 'compactions']);
+    expect(ZiThemePrefs.defaultBottomRightItems, ['tokens', 'cost', 'cache', 'speed', 'elapsed']);
 
     final norm = ZiThemePrefs.normalizeBottomTelemetryLayout(['bogus', 'cache'], ['cache', 'speed']);
-    expect(norm.left, ['cache', 'workdir']);
-    expect(norm.right, ['speed', 'compactions', 'tokens', 'elapsed', 'cost']);
+    expect(norm.left, ['cache', 'workdir', 'compactions']);
+    expect(norm.right, ['speed', 'tokens', 'cost', 'elapsed']);
 
     final moved = prefs.moveBottomTelemetryItem(itemId: 'workdir', toRight: true, beforeId: 'cache');
-    expect(moved.bottomLeftItems, isEmpty);
-    expect(moved.bottomRightItems, ['compactions', 'tokens', 'workdir', 'cache', 'speed', 'elapsed', 'cost']);
+    expect(moved.bottomLeftItems, ['compactions']);
+    expect(moved.bottomRightItems, ['tokens', 'cost', 'workdir', 'cache', 'speed', 'elapsed']);
 
     expect(prefs.setBottomTelemetryItemVisible('cost', false).isBottomTelemetryItemVisible('cost'), isFalse);
     final round = ZiThemePrefs.fromJsonMap(prefs.copyWith(showBottomCost: false, bottomElapsedAlways: false).toJsonMap());
     expect(round.showBottomCost, isFalse);
     expect(round.bottomElapsedAlways, isFalse);
-    expect(round.bottomLeftItems, ['workdir']);
+    expect(round.bottomLeftItems, ['workdir', 'compactions']);
     expect(round.isBottomTelemetryItemVisible('cache'), isTrue);
   });
 
@@ -604,6 +604,7 @@ void main() {
     expect(wb1.state.sidebarNavMode, 'sessions');
     wb1.setSidebarNavMode('bots');
     wb1.flushPersistenceForTest();
+    await wb1.flushUiForTest();
 
     final wb2 = _PureStateNotifier(const WorkbenchState(connected: true, workspace: r'Z:\ZiAgent'), draftsDir: draftsTmp);
     final c2 = ProviderContainer(overrides: [themePrefsProvider.overrideWith(_PureThemeNotifier.new), workbenchProvider.overrideWith(() => wb2)]);
@@ -1763,7 +1764,7 @@ void main() {
     test('threshold is 10000 runes; title is first non-empty line', () {
       expect(ziIsLongPastedText('字' * 9999), isFalse);
       expect(ziIsLongPastedText('字' * 10000), isTrue);
-      final body = '${'x' * 12000}';
+      final body = 'x' * 12000;
       final att = PendingLocalAttachment.pastedText('\n\n  2026下半年计划   后续章节\n$body', id: 'paste-test');
       expect(att.title, '2026下半年计划 后续章节');
       expect(att.wireKind, 'text');
@@ -1862,6 +1863,7 @@ void main() {
       expect(wb.state.openTabs, ['s2', 's3', 's1']);
       wb.toggleSessionPin(r'saved:Z:\proj::old');
       expect(wb.state.pinnedSessionKeys, contains(r'saved:Z:\proj::old'));
+      await wb.flushUiForTest();
       final loaded = wb.loadUiStateForTest();
       expect(loaded.pinnedSessionKeys, containsAll(<String>{'s2', r'saved:Z:\proj::old'}));
     });

@@ -1104,9 +1104,10 @@ def sync_all_atlas(ledger_entries: list[dict] | None = None) -> dict:
     return atlas
 
 
-def check_atlas_drift() -> list[str]:
+def check_atlas_drift(atlas: dict | None = None) -> list[str]:
     """Compare tracked renderings, not an ignored machine-local cache or a wall-clock timestamp."""
-    atlas = build_atlas()
+    if atlas is None:
+        atlas = build_atlas()
     issues = list(atlas["violations"])
     for path, expected in _tracked_outputs(atlas).items():
         try:

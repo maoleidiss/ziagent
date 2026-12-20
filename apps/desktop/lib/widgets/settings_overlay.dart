@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ziagent_ui_core/ziagent_ui_core.dart' hide ZiEffortSparkleSlider;
 
+import 'package:url_launcher/url_launcher.dart';
+
+import '../version.dart';
 import '../l10n/strings.g.dart';
 import '../protocol/ipc_client.dart';
 import '../protocol/models.dart';
@@ -59,7 +62,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
   final Object _shellRowTapGroup = Object();
   String? _ctxLimitSyncedTarget;
 
-  String _updateStatus = 'idle'; // idle | checking | checked
+  final _expandedNotes = <String>{};
 
   void _mutate(VoidCallback fn) => setState(fn);
 
@@ -72,21 +75,6 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     super.dispose();
   }
 
-  Future<void> _checkLocalUpdates() async {
-    if (_updateStatus == 'checking') return;
-    setState(() => _updateStatus = 'checking');
-    final notifier = ref.read(workbenchProvider.notifier);
-    final lang = widget.prefs.language;
-    final ok = await notifier.checkLocalBuildHealth();
-    if (!mounted) return;
-    setState(() => _updateStatus = 'checked');
-    notifier.showToast(
-      ok
-          ? (lang == 'en' ? 'Running latest local build v0.45.0' : '当前已运行最新本地构建版本 v0.45.0')
-          : (lang == 'en' ? 'Local build v0.45.0 (daemon disconnected)' : '当前本地版本 v0.45.0（后端守护进程未连接）'),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final section = ref.watch(workbenchProvider.select((s) => s.settingsSection));
@@ -94,7 +82,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     if (section == 'models' || section == 'general') {
       ref.watch(workbenchProvider.select((s) {
         final a = s.activeSession;
-        return '${s.activeSessionId}|${s.activeBackendId}|${s.switchingBackend}|${s.connected}|${s.availableBackends.map((b) => '${b.id}:${b.daemonReady}:${b.wslState}').join(',')}|${a?.model ?? ''}|${a?.modelReference ?? ''}|${s.defaultModel}|${s.adminImageModel ?? ''}|${s.modelCatalogRevision}|${a?.effort ?? ''}|${s.adminGlobalEffort ?? ''}|${a?.contextLimit ?? 0}|${a?.contextLimitOverride ?? 0}|${a?.compactionSummaryPercent}|${a?.compactionKeepPercent}|${s.adminDefaultContextWindow}|${s.adminCompactionSummaryPercent}|${s.adminCompactionKeepPercent}|${a?.modelCatalog.length ?? 0}|${s.defaultModelCatalog.length}|${a?.configuredProviders.length ?? 0}|${s.defaultProviders.length}|${s.adminLoaded}|${s.adminProviders.length}|${a?.shellEnv?.defaultShell.kind ?? ''}|${a?.shellEnv?.userOverride ?? ''}|${a?.shellEnv?.selectionReason ?? ''}|${s.workspace}|${s.hasCustomWorkspace}|${s.pricingRules.map((r) => '${r.provider}:${r.pattern}:${r.inputPerMillion}:${r.outputPerMillion}').join(',')}';
+        return '${s.activeSessionId}|${s.activeBackendId}|${s.switchingBackend}|${s.connecting}|${s.connected}|${s.availableBackends.map((b) => '${b.id}:${b.daemonReady}:${b.wslState}').join(',')}|${a?.model ?? ''}|${a?.modelReference ?? ''}|${s.defaultModel}|${s.adminImageModel ?? ''}|${s.modelCatalogRevision}|${a?.effort ?? ''}|${s.adminGlobalEffort ?? ''}|${a?.contextLimit ?? 0}|${a?.contextLimitOverride ?? 0}|${a?.compactionSummaryPercent}|${a?.compactionKeepPercent}|${s.adminDefaultContextWindow}|${s.adminCompactionSummaryPercent}|${s.adminCompactionKeepPercent}|${a?.modelCatalog.length ?? 0}|${s.defaultModelCatalog.length}|${a?.configuredProviders.length ?? 0}|${s.defaultProviders.length}|${s.adminLoaded}|${s.adminProviders.length}|${a?.shellEnv?.defaultShell.kind ?? ''}|${a?.shellEnv?.userOverride ?? ''}|${a?.shellEnv?.selectionReason ?? ''}|${s.defaultWorkspace}|${s.hasCustomWorkspace}|${s.pricingRules.map((r) => '${r.provider}:${r.pattern}:${r.inputPerMillion}:${r.outputPerMillion}').join(',')}';
       }));
     } else if (section == 'archive') {
       ref.watch(workbenchProvider.select((s) => s.archivedSessions.length));
@@ -185,8 +173,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     final wbNotifier = ref.read(workbenchProvider.notifier);
     final shellEnv = wb.activeSession?.shellEnv;
     // 设置页展示的是「默认工作区」（显式设定或按日生成的每日目录），不是当前项目工作区。
-    final resolvedDefaultWs = WorkbenchNotifier.resolveDefaultLocalWorkspace(create: false, backendId: wb.activeBackendId, remoteHome: wb.activeBackendProfile.remoteHome);
-    final workspaceDir = resolvedDefaultWs.path.isNotEmpty ? resolvedDefaultWs.path : (wb.workspace.isNotEmpty ? wb.workspace : Directory.current.path);
+    final workspaceDir = wb.defaultWorkspace;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -347,8 +334,8 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
                   bottomRightItems: ZiThemePrefs.defaultBottomRightItems,
                   showBottomBar: true,
                   showBottomWorkdir: true,
-                  showBottomCompactions: true,
-                  showBottomTokens: true,
+                  showBottomCompactions: false,
+                  showBottomTokens: false,
                   showBottomCache: true,
                   showBottomSpeed: true,
                   showBottomElapsed: true,
@@ -386,8 +373,8 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
                   );
                   if (picked != null && picked.trim().isNotEmpty) await wbNotifier.setDefaultWorkspace(picked);
                 },
-                resetLabel: resolvedDefaultWs.custom ? ZiStrings.tr(lang, 'general.workspace.reset') : null,
-                onReset: resolvedDefaultWs.custom ? () => wbNotifier.setDefaultWorkspace(null) : null,
+                resetLabel: wb.hasCustomWorkspace ? ZiStrings.tr(lang, 'general.workspace.reset') : null,
+                onReset: wb.hasCustomWorkspace ? () => wbNotifier.setDefaultWorkspace(null) : null,
                 resetFirst: true,
               ),
             ),
@@ -430,13 +417,10 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     final en = lang == 'en';
     final backends = wb.availableBackends;
     final activeProf = wb.activeBackendProfile;
-    return _trailingRow(p, lang, en ? 'Execution Backend (Windows / WSL2)' : '运行后端（Windows / WSL2）', activeProf.isWsl
-          ? (en
-              ? 'Connected to Linux ziagent-daemon inside WSL (${activeProf.distro}) · sessions, models, and drafts are isolated per backend'
-              : '当前直连 WSL (${activeProf.distro}) 内的 Linux ziagent-daemon · 会话、草稿与模型配置按后端独立隔离')
-          : (en
-              ? 'Running on native Windows ziagent-daemon · switch anytime to any WSL2 distro with ziagent-daemon installed · not-installed distros can install in one click'
-              : '当前运行本机 Windows ziagent-daemon · 可随时无重启热切换至已安装 ziagent-daemon 的 WSL2 发行版，未安装的发行版可点「安装后端」一键部署'), Wrap(
+    final status = wb.switchingBackend || wb.connecting ? (en ? 'Connecting' : '连接中')
+        : wb.connected ? (en ? 'Connected' : '已连接') : (en ? 'Disconnected' : '未连接');
+    return _trailingRow(p, lang, en ? 'Execution Backend (Windows / WSL2)' : '运行后端（Windows / WSL2）',
+        '$status · ${activeProf.displayLabel(lang)} · ${en ? 'Install the matching GitHub release in an existing WSL2 distro. Models and sessions stay separate.' : '可从 GitHub 安装同版本后端到已有的 WSL2 发行版。模型和会话按后端隔离。'}', Wrap(
         spacing: 6,
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -966,7 +950,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     final notifier = ref.read(workbenchProvider.notifier);
     final s = wb.activeSession;
     final effectiveModel = wb.effectiveModelFor(s);
-    final summaryPct = (wb.adminLoaded ? wb.adminCompactionSummaryPercent : (s?.compactionSummaryPercent ?? wb.adminCompactionSummaryPercent)).clamp(60, 120);
+    final summaryPct = (wb.adminLoaded ? wb.adminCompactionSummaryPercent : (s?.compactionSummaryPercent ?? wb.adminCompactionSummaryPercent)).clamp(60, 100);
     final keepPct = (wb.adminLoaded ? wb.adminCompactionKeepPercent : (s?.compactionKeepPercent ?? wb.adminCompactionKeepPercent)).clamp(1, 40);
     final globalCtx = wb.adminDefaultContextWindow;
     final ctxOverride = s?.contextLimitOverride;
@@ -1011,7 +995,25 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ZiSettingsPageHead(title: ZiStrings.tr(lang, 'models.title'), palette: p),
+        ZiSettingsPageHead(title: ZiStrings.tr(lang, wb.modelGuide ? 'guide.welcome' : 'models.title'), palette: p),
+        if (wb.modelGuide) ...[
+          ZiGlassCard(
+            palette: p,
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(ZiStrings.tr(lang, wb.adminProviders.isEmpty ? 'guide.connect' : 'guide.choose'),
+                  style: TextStyle(fontSize: 14, height: 1.5, color: p.ink, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Text(ZiStrings.tr(lang, 'guide.task'), style: TextStyle(fontSize: 13, height: 1.5, color: p.muted)),
+              const SizedBox(height: 10),
+              ZiButton(palette: p, label: ZiStrings.tr(lang, wb.defaultModel.isEmpty ? 'guide.skip' : 'guide.start'),
+                  onTap: () => notifier.toggleSettings(false)),
+            ]),
+          ),
+          const SizedBox(height: 18),
+          ZiModelProvidersView(palette: p, lang: lang, startAdding: wb.adminProviders.isEmpty),
+          const SizedBox(height: 24),
+        ],
         ZiSettingsGroup(
           title: ZiStrings.tr(lang, 'models.group.routing'),
           palette: p,
@@ -1073,7 +1075,7 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
               ), literal: true),
             _sliderRow(
               p, lang, 'models.compact.summaryLabel', 'models.compact.summaryDesc',
-              value: summaryPct.toDouble(), min: 60, max: 120, step: 1, unit: '%',
+              value: summaryPct.toDouble(), min: 60, max: 100, step: 1, unit: '%',
               onChangeEnd: (v) {
                 final next = v.round();
                 if (next != summaryPct) {
@@ -1099,8 +1101,10 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
             ),
           ],
         ),
-        const SizedBox(height: 28),
-        ZiModelProvidersView(palette: p, lang: lang),
+        if (!wb.modelGuide) ...[
+          const SizedBox(height: 28),
+          ZiModelProvidersView(palette: p, lang: lang),
+        ],
       ],
     );
   }
@@ -1210,13 +1214,6 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
   }
 
   Widget _buildUpdatesSection(ZiDesignPalette p, String lang) {
-    final prefs = widget.prefs;
-    final checking = _updateStatus == 'checking';
-    final statusBadge = checking ? ZiStrings.tr(lang, 'updates.checkingBtn') : ZiStrings.tr(lang, 'updates.upToDateBadge');
-    final statusBg = checking ? p.ink.withValues(alpha: p.isDark ? 0.12 : 0.06) : p.success.withValues(alpha: 0.12);
-    final statusFg = checking ? p.muted : p.success;
-    final btnLabel = checking ? ZiStrings.tr(lang, 'updates.checkingBtn') : ZiStrings.tr(lang, 'updates.checkBtn');
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1230,76 +1227,57 @@ class _ZiSettingsViewState extends ConsumerState<ZiSettingsView> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   Text(ZiStrings.tr(lang, 'updates.currentVersion'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.ink)),
-                  ZiBadge(label: 'v0.45.0', color: p.ink, backgroundColor: p.ink.withValues(alpha: p.isDark ? 0.12 : 0.06), fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), mono: true),
-                  ZiBadge(label: statusBadge, color: statusFg, backgroundColor: statusBg, fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2)),
+                  ZiBadge(label: 'v$ziDesktopVersion', color: p.ink, backgroundColor: p.ink.withValues(alpha: p.isDark ? 0.12 : 0.06), fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), mono: true),
+                  ZiBadge(label: lang == 'en' ? 'Beta' : '内测版 Beta', color: p.brand, backgroundColor: p.brand.withValues(alpha: 0.10), fontSize: 11, padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2)),
                 ]),
                 const SizedBox(height: 3),
-                Text('${ZiStrings.tr(lang, Platform.isMacOS ? 'updates.buildMac' : 'updates.buildWin')} · ${ZiStrings.tr(lang, _updateStatus == 'checked' ? 'updates.lastCheckedNow' : 'updates.lastChecked')}', style: TextStyle(fontSize: 12, color: p.muted)),
+                Text(ZiStrings.tr(lang, Platform.isMacOS ? 'updates.buildMac' : 'updates.buildWin'), style: TextStyle(fontSize: 12, color: p.muted)),
               ]),
             ),
             const SizedBox(width: 10),
-            ZiButton(label: btnLabel, icon: checking ? null : 'refresh', variant: ZiButtonVariant.secondary, palette: p, onTap: checking ? null : _checkLocalUpdates),
+            ZiButton(label: lang == 'en' ? 'Releases' : '查看发布页', variant: ZiButtonVariant.secondary, palette: p,
+              onTap: () => launchUrl(Uri.parse('https://github.com/maoleidiss/ziagent/releases'), mode: LaunchMode.externalApplication)),
           ]),
-        ),
-        const SizedBox(height: 28),
-        ZiSettingsGroup(
-          title: ZiStrings.tr(lang, 'updates.group.prefs'),
-          palette: p,
-          rows: [
-            _segmentRow<String>(
-              p, lang, 'updates.channel.label', 'updates.channel.desc', prefs.updateChannel,
-              const [('stable', 'updates.channel.stable'), ('beta', 'updates.channel.beta'), ('nightly', 'updates.channel.nightly')],
-              (c) => _setPref((x) => x.copyWith(updateChannel: c)),
-            ),
-            _toggleRow(p, lang, 'updates.autoDownload.label', 'updates.autoDownload.desc', prefs.autoDownloadUpdate, (v) => _setPref((x) => x.copyWith(autoDownloadUpdate: v))),
-          ],
         ),
         const SizedBox(height: 28),
         Text(ZiStrings.tr(lang, 'updates.group.notes'), style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: p.ink)),
         const SizedBox(height: 10),
-        for (final code in const ['v0450', 'v0446', 'v0445', 'v0443', 'v0442', 'v0441', 'v0440', 'v0430', 'v042161', 'v04036', 'v04034', 'v04033', 'v04032', 'v04031', 'v04030', 'v04028', 'v04026', 'v04025', 'v04024', 'v04020', 'v04018', 'v04017', 'v04016', 'v04015', 'v04014', 'v04013', 'v04012', 'v04011', 'v04010', 'v0409', 'v0408', 'v0407', 'v0406', 'v0405', 'v0404', 'v0402', 'v0401', 'v0400', 'v0390', 'v0381', 'v0380', 'v0370', 'v0360', 'v0351', 'v0350', 'v0340', 'v0330', 'v0321', 'v0320', 'v0313', 'v0312', 'v0311', 'v0310', 'v0301', 'v0300', 'v0290', 'v0280', 'v0270', 'v0262', 'v0261', 'v0260', 'v0250', 'v0240', 'v0230', 'v0221', 'v0220', 'v0210', 'v0200', 'v0190', 'v0181', 'v0180', 'v0176', 'v0175', 'v0174', 'v0173', 'v0172', 'v0171', 'v0170', 'v0161', 'v0160', 'v0150', 'v0141', 'v0140', 'v0131', 'v0130', 'v0120', 'v0110', 'v0100']) _buildUpdateNoteCard(code, p, lang),
+        for (final code in const ['v0450', 'v0448', 'v0447', 'v0446', 'v0445', 'v0444', 'v0443', 'v0442', 'v0441', 'v0440']) _buildUpdateNoteCard(code, p, lang),
       ],
     );
   }
 
-  Widget _buildUpdateNoteCard(String code, ZiDesignPalette p, String lang) => ZiGlassCard(
-        palette: p,
-        useGradient: true,
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        margin: const EdgeInsets.only(bottom: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text(ZiStrings.tr(lang, 'updates.note.$code.title'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.ink))),
-                Text(ZiStrings.tr(lang, 'updates.note.$code.date'), style: ZiTypography.mono(fontSize: 11, color: p.muted)),
-              ],
-            ),
-            const SizedBox(height: 6),
-            for (final line in ZiStrings.tr(lang, 'updates.note.$code.items').split('|'))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('•  ', style: TextStyle(fontSize: 12.2, color: p.muted)),
-                    Expanded(child: Text(line, style: TextStyle(fontSize: 12.2, height: 1.5, color: p.muted))),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      );
+  Widget _buildUpdateNoteCard(String code, ZiDesignPalette p, String lang) {
+    final open = _expandedNotes.contains(code);
+    return ZiGlassCard(
+      palette: p, useGradient: true, padding: const EdgeInsets.symmetric(horizontal: 14),
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Semantics(button: true, expanded: open, child: MouseRegion(cursor: SystemMouseCursors.click, child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() { if (open) { _expandedNotes.remove(code); } else { _expandedNotes.add(code); } }),
+          child: Padding(padding: const EdgeInsets.symmetric(vertical: 13), child: Row(children: [
+            ZiIcon(open ? 'down' : 'right', size: 12, color: p.muted),
+            const SizedBox(width: 8),
+            Expanded(child: Text(ZiStrings.tr(lang, 'updates.note.$code.title'), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.ink))),
+            Text(ZiStrings.tr(lang, 'updates.note.$code.date'), style: ZiTypography.mono(fontSize: 11, color: p.muted)),
+          ])),
+        ))),
+        if (open) for (final line in ZiStrings.tr(lang, 'updates.note.$code.items').split('|'))
+          Padding(padding: const EdgeInsets.only(left: 20, bottom: 10),
+            child: Text('•  $line', style: TextStyle(fontSize: 12.2, height: 1.5, color: p.muted))),
+      ]),
+    );
+  }
 
   void _applyCustomContextLimit(WorkbenchNotifier notifier, String lang, int currentGlobal) {
     final raw = _ctxLimitCtrl.text.trim();
     if (raw.isEmpty) {
-      if (currentGlobal != 700000) {
+      if (currentGlobal != 400000) {
         _ctxLimitFocus.unfocus();
         notifier.updateModelPolicy(
           resetContextWindow: true,
-          toastMessage: ZiStrings.tr(lang, 'models.contextLimit.savedToast', {'limit': ziFormatGroupedInt(700000)}),
+          toastMessage: ZiStrings.tr(lang, 'models.contextLimit.savedToast', {'limit': ziFormatGroupedInt(400000)}),
         );
       } else {
         notifier.showToast(ZiStrings.tr(lang, 'models.contextLimit.invalid'));

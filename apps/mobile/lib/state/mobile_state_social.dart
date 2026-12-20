@@ -121,11 +121,11 @@ extension MobileNotifierSocialActions on MobileNotifier {
     }
   }
 
-  Map<String, Object?> _groupBody(String name, List<BotRefView> members, BotRefView coordinator, int autoRoundLimit, {bool? paused}) => {
+  Map<String, Object?> _groupBody(String name, List<BotRefView> members, BotRefView coordinator, int? autoRoundLimit, {bool? paused}) => {
         'name': name,
         'members': [for (final m in members) m.toMap()],
         'coordinator': coordinator.toMap(),
-        'auto_round_limit': autoRoundLimit,
+        'auto_round_limit': ?autoRoundLimit,
         'paused': ?paused,
       };
 
@@ -154,7 +154,7 @@ extension MobileNotifierSocialActions on MobileNotifier {
     required String name,
     required List<BotRefView> members,
     required BotRefView coordinator,
-    int autoRoundLimit = 32,
+    int? autoRoundLimit,
   }) =>
       _updateGroupState(
         () => client.createGroup(_groupBody(name, members, coordinator, autoRoundLimit)),
@@ -168,7 +168,7 @@ extension MobileNotifierSocialActions on MobileNotifier {
     required String name,
     required List<BotRefView> members,
     required BotRefView coordinator,
-    int autoRoundLimit = 32,
+    int? autoRoundLimit,
     bool paused = false,
   }) =>
       _updateGroupState(

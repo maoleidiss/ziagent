@@ -133,7 +133,8 @@ pub(super) fn handle_spawn(
                 one.can_delegate = cd;
             }
             match spawn_single(rt, call, &one, Some(idx + 1)) {
-                Ok(v) => spawned.push(v),
+                Ok(v) => spawned.push(json!({"shard":idx + 1, "agent_id":v["agent_id"],
+                    "handle":v["handle"], "model":v["model"], "status":v["task"]["status"]})),
                 Err(error) => failed.push(json!({"shard":idx + 1, "handle":one.handle, "error":error})),
             }
         }
@@ -619,7 +620,7 @@ fn spawn_single(
         "agent.spawned",
         json!({"parent":parent_id,"child":child_id,"request_id":call.effect_id.as_u64()}),
     );
-    Ok(view(rt, entity))
+    Ok(if shard_index.is_some() { receipt_view(rt, entity) } else { view(rt, entity) })
 }
 
 pub(super) fn handle_status(

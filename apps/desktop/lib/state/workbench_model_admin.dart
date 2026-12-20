@@ -83,7 +83,7 @@ mixin _WorkbenchModelAdmin on Notifier<WorkbenchState> {
     final normImg = imageModel?.trim();
     final clearImg = normImg != null && (normImg.isEmpty || const {'default', 'inherit', 'unset', 'clear', 'none'}.contains(normImg.toLowerCase()));
     state = state.copyWith(
-      adminDefaultContextWindow: resetContextWindow ? 700000 : (defaultContextWindow ?? state.adminDefaultContextWindow),
+      adminDefaultContextWindow: resetContextWindow ? 400000 : (defaultContextWindow ?? state.adminDefaultContextWindow),
       adminCompactionSummaryPercent: compactionSummaryPercent ?? state.adminCompactionSummaryPercent,
       adminCompactionKeepPercent: compactionKeepPercent ?? state.adminCompactionKeepPercent,
       adminGlobalEffort: clearEffort ? null : normEffort,
@@ -130,14 +130,17 @@ mixin _WorkbenchModelAdmin on Notifier<WorkbenchState> {
     );
   }
 
-  Future<void> refreshModelAdmin({bool silent = true}) async {
+  Future<void> refreshModelAdmin({bool silent = true, void Function()? onEmpty}) async {
     final c = _client;
     if (c == null) return;
     state = state.copyWith(adminLoading: true);
     try {
       final snap = await c.getModelAdminState();
+      if (!ref.mounted || !identical(c, _client)) return;
       _applyModelAdminSnapshot(snap);
+      if (snap.providers.isEmpty && snap.defaultModel.trim().isEmpty) onEmpty?.call();
     } catch (e) {
+      if (!ref.mounted || !identical(c, _client)) return;
       state = state.copyWith(adminLoading: false);
       if (!silent) showToast('加载模型配置失败：$e');
     }

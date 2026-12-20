@@ -120,7 +120,7 @@ $AbiTripleMap = @{
 }
 
 Push-Location $RepoRoot
-$PrevRustFlags = $env:RUSTFLAGS
+$prevEncoded = $env:CARGO_ENCODED_RUSTFLAGS
 try {
     $ndkArgs = @("ndk")
     foreach ($a in $Abis) {
@@ -129,8 +129,15 @@ try {
     $ndkArgs += @("-o", $JniLibsDir, "build", "-p", "ziagent-mobile-net")
     if (-not $Debug) {
         $ndkArgs += @("--profile", "mobile-release")
-        $sizeFlags = "-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all"
-        $env:RUSTFLAGS = if ($PrevRustFlags) { "$PrevRustFlags $sizeFlags" } else { $sizeFlags }
+        # Strip build-machine paths from panic locations as well as debug symbols.
+        $flags = @()
+        if ($prevEncoded) { $flags += $prevEncoded }
+        elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+        $flags += @('-C', 'link-arg=-Wl,--gc-sections', '-C', 'link-arg=-Wl,--icf=all')
+        if ($env:USERPROFILE) { $flags += "--remap-path-prefix=$($env:USERPROFILE)=<home>" }
+        if ($env:CARGO_HOME) { $flags += "--remap-path-prefix=$($env:CARGO_HOME)=<cargo>" }
+        $flags += "--remap-path-prefix=$RepoRoot=<workspace>"
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     }
     if ($Offline) { $ndkArgs += "--offline" }
     & cargo @ndkArgs
@@ -142,6 +149,13 @@ try {
         $builtSo = Join-Path $RepoRoot "target\$triple\$profileDir\libziagent_net.so"
         $destDir = Join-Path $JniLibsDir $a
         if (Test-Path $builtSo) {
+            if (-not $Debug -and $env:USERPROFILE) {
+                $image = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($builtSo))
+                if ($image.IndexOf($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw "Android release native library still contains a build-machine path ($a)"
+                }
+                $image = $null
+            }
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
             Copy-Item -LiteralPath $builtSo -Destination (Join-Path $destDir "libziagent_net.so") -Force
         }
@@ -150,7 +164,7 @@ try {
         Where-Object { $_.Name -ne "libziagent_net.so" } |
         Remove-Item -Force
 } finally {
-    $env:RUSTFLAGS = $PrevRustFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = $prevEncoded
     Pop-Location
 }
 

@@ -358,8 +358,8 @@ pub struct SessionView {
 }
 
 fn default_auto_compact() -> bool { true }
-fn default_compaction_summary_percent() -> u8 { 90 }
-fn default_compaction_keep_percent() -> u8 { 5 }
+fn default_compaction_summary_percent() -> u8 { ziagent_provider::DEFAULT_COMPACTION_SUMMARY_PERCENT }
+fn default_compaction_keep_percent() -> u8 { ziagent_provider::DEFAULT_COMPACTION_KEEP_PERCENT }
 
 impl Default for SessionView {
     fn default() -> Self {
@@ -1190,6 +1190,8 @@ pub fn expand_config_with_probed_ids(expanded: &mut ziagent_provider::ModelConfi
 mod actions;
 mod attachments;
 mod config;
+#[cfg(test)]
+mod policy_tests;
 mod projection;
 
 pub(crate) use projection::project_tail_items;

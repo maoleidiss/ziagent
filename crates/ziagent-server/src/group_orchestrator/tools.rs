@@ -144,9 +144,6 @@ impl GroupOrchestrator {
             BotGroupAction::ListBots => {
                 let bots =
                     ziagent_harness::agents::list_bots_on_disk(&self.default_workspace, None)?;
-                let default_limit = ziagent_harness::agents::get_bot_settings()
-                    .map(|s| s.default_group_round_limit)
-                    .unwrap_or(8);
                 let brief = args.brief.unwrap_or(false);
                 let items: Vec<Value> = bots
                     .into_iter()
@@ -187,7 +184,7 @@ impl GroupOrchestrator {
                 Ok(json!({
                     "bots": items,
                     "self_bot": caller_bot.map(BotRef::key),
-                    "default_group_round_limit": default_limit,
+                    "default_group_round_limit": super::configured_round_limit(),
                 }))
             }
             BotGroupAction::CreateBot => {

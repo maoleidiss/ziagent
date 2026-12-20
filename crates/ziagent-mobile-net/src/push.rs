@@ -33,22 +33,28 @@ impl SlotSettlement {
 impl MobileNetClient {
     pub(crate) async fn supervisor_loop(&self) {
         let mut backoff_ms = 250u64;
+        let mut target = self.push_gen.load(Ordering::Acquire);
         while !self.stop_flag.load(Ordering::Acquire) {
             if self.config.lock().await.is_none() { break; }
             let generation = self.push_gen.load(Ordering::Acquire);
+            if target != generation {
+                target = generation;
+                backoff_ms = 250;
+            }
             match self.ensure_connected().await {
                 Ok(conn) => {
-                    backoff_ms = 250;
                     let id = conn.stable_id();
-                    self.run_push_session(conn, generation).await;
+                    if self.run_push_session(conn, generation).await { backoff_ms = 250; }
                     let _gate = self.configure_gate.lock().await;
                     let mut current = self.conn.lock().await;
                     if generation != self.push_gen.load(Ordering::Acquire) { continue; }
-                    if current.as_ref().is_some_and(|c| c.stable_id() == id) {
-                        *current = None;
+                    *self.push_ctrl.lock().await = None;
+                    if let Some(active) = current.as_ref() {
+                        // 已有探针接管时直接在新连接上重放，旧流不得回写离线。
+                        if active.stable_id() != id { continue; }
+                        if active.close_reason().is_some() { *current = None; }
                     }
                     drop(current);
-                    *self.push_ctrl.lock().await = None;
                     if !self.stop_flag.load(Ordering::Acquire) {
                         self.set_telemetry(|t| {
                             t.state = "reconnecting".into();
@@ -69,14 +75,13 @@ impl MobileNetClient {
                 }
             }
             if self.stop_flag.load(Ordering::Acquire) { break; }
+            // 前台恢复/真实换网可抢跑一次，但只有稳定推送才重置连续失败退避。
+            let cap = if self.events.ui_active.load(Ordering::Acquire) { 8_000 } else { 30_000 };
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
-                _ = self.wake_reconnect.notified() => {
-                    backoff_ms = 250;
-                    continue;
-                }
+                _ = tokio::time::sleep(Duration::from_millis(backoff_ms.min(cap))) => {}
+                _ = self.wake_reconnect.notified() => {}
             }
-            backoff_ms = (backoff_ms * 2).min(3_000);
+            backoff_ms = (backoff_ms * 2).min(30_000);
         }
     }
 
@@ -109,14 +114,15 @@ impl MobileNetClient {
         Some(auth)
     }
 
-    async fn run_push_session(&self, conn: Connection, my_gen: u64) {
-        let Some(cfg) = self.config.lock().await.clone() else { return; };
+    // 返回是否已稳定收帧，用于区分正常断线和反复握手后立即 EOF。
+    async fn run_push_session(&self, conn: Connection, my_gen: u64) -> bool {
+        let Some(cfg) = self.config.lock().await.clone() else { return false; };
         if my_gen != self.push_gen.load(Ordering::Acquire)
             || cfg.peer_endpoint_id.trim().parse::<iroh::EndpointId>().ok() != Some(conn.remote_id())
-        { return; }
-        let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi()).await else { return; };
+        { return false; }
+        let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(Duration::from_secs(15), conn.open_bi()).await else { return false; };
         let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Value>(24);
-        let Some(auth) = self.prepare_push(my_gen, &ctrl_tx).await else { return; };
+        let Some(auth) = self.prepare_push(my_gen, &ctrl_tx).await else { return false; };
         // 新 Push 会话从零开始统计实测 RTT/抖动，避免上一条连接的样本污染诊断。
         *self.ping_rtt_ema.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.ping_jitter_ema.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -125,7 +131,7 @@ impl MobileNetClient {
             t.jitter_ms = None;
         });
         if write_stream_header_json(&mut send, STREAM_PUSH, &auth).await.is_err()
-            || my_gen != self.push_gen.load(Ordering::Acquire) { return; }
+            || my_gen != self.push_gen.load(Ordering::Acquire) { return false; }
         let generation = self.push_gen.clone();
         let writer_task = tokio::spawn(async move {
             while let Some(val) = ctrl_rx.recv().await {
@@ -177,7 +183,8 @@ impl MobileNetClient {
         let mut lan_probe_task: Option<tokio::task::JoinHandle<(Option<Connection>, u8, bool)>> =
             None;
         let mut slot_states: HashMap<String, SlotSettlement> = HashMap::new();
-        let mut reset_conn = true;
+        let mut ready_at = None;
+        let mut timeout_probe = false;
 
         loop {
             tokio::select! {
@@ -186,11 +193,10 @@ impl MobileNetClient {
                 _ = self.wake_reconnect.notified() => {
                     let _gate = self.configure_gate.lock().await;
                     if self.stop_flag.load(Ordering::Acquire) || my_gen != self.push_gen.load(Ordering::Acquire) {
-                        reset_conn = false;
                         break;
                     }
-                    if !self.refresh_path_telemetry(&conn).await || ctrl_tx.is_closed() { break; }
-                    if last_ping.elapsed() >= Duration::from_secs(1) {
+                    if ready_at.is_some() && !self.refresh_path_telemetry(&conn).await { break; }
+                    if !timeout_probe && last_ping.elapsed() >= Duration::from_secs(1) {
                         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                         let _ = ctrl_tx.try_send(json!({ "op": "ping", "ts": ts }));
                         last_ping = tokio::time::Instant::now();
@@ -199,20 +205,22 @@ impl MobileNetClient {
                 _ = path_tick.tick() => {
                     let _gate = self.configure_gate.lock().await;
                     if self.stop_flag.load(Ordering::Acquire) || my_gen != self.push_gen.load(Ordering::Acquire) {
-                        reset_conn = false;
                         break;
                     }
-                    if !self.refresh_path_telemetry(&conn).await || ctrl_tx.is_closed() { break; }
+                    if ready_at.is_some() && !self.refresh_path_telemetry(&conn).await { break; }
                     self.conns.lock().await.retain(|_, c| c.close_reason().is_none());
                     let ui_active = self.events.ui_active.load(Ordering::Acquire);
                     let timeout_dur = Duration::from_secs(if ui_active { 20 } else { 35 });
                     let probe_idle = Duration::from_secs(if ui_active { 8 } else { 15 });
                     let ping_gap = Duration::from_millis(if ui_active { 2_500 } else { 8_000 });
-                    if last_rx.elapsed() >= timeout_dur {
+                    // 休眠恢复可能跳过整个探活窗口，至少给一次新 ping 的应答机会。
+                    if timeout_probe && last_ping.elapsed() >= Duration::from_secs(3) {
                         conn.close(0u32.into(), b"ping-timeout");
                         break;
                     }
-                    if last_rx.elapsed() >= probe_idle && last_ping.elapsed() >= ping_gap {
+                    if !timeout_probe && (last_rx.elapsed() >= timeout_dur ||
+                        (last_rx.elapsed() >= probe_idle && last_ping.elapsed() >= ping_gap)) {
+                        timeout_probe = last_rx.elapsed() >= timeout_dur;
                         let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                         if ctrl_tx.try_send(json!({ "op": "ping", "ts": ts })).is_err() { break; }
                         last_ping = tokio::time::Instant::now();
@@ -221,6 +229,9 @@ impl MobileNetClient {
                     // 再凭身份经地址发现与中继牵引打洞，探通且选路落到直连才无缝接管，失败退避重试
                     // （前台 20s 起、后台 60s 起、10 分钟封顶，网络切换清零）。稳态默认路径是直连，
                     // 中继只承担打洞牵引与直连物理不可达时的兜底。
+                    if ready_at.is_none() || self.loopback_only || lan_probe_task.is_some()
+                        || self.telemetry.read().unwrap_or_else(|e| e.into_inner()).path_type != "relay"
+                    { continue; }
                     let probe_due = {
                         let mut guard = self
                             .direct_probe_state
@@ -238,11 +249,7 @@ impl MobileNetClient {
                             false
                         }
                     };
-                    if !self.loopback_only
-                        && lan_probe_task.is_none()
-                        && probe_due
-                        && self.telemetry.read().unwrap_or_else(|e| e.into_inner()).path_type == "relay"
-                        && let Ok(pid) = iroh::EndpointId::from_str(cfg.peer_endpoint_id.trim())
+                    if probe_due && let Ok(pid) = iroh::EndpointId::from_str(cfg.peer_endpoint_id.trim())
                     {
                         let Some(cfg_now) = self.config.lock().await.clone() else { break; };
                         if cfg_now.peer_endpoint_id != cfg.peer_endpoint_id { break; }
@@ -348,7 +355,6 @@ impl MobileNetClient {
                                     t.rtt_ms = next_rtt;
                                     t.probe_last = format!("direct-ok·s{stage}");
                                 });
-                                reset_conn = false;
                                 conn.close(0u32.into(), b"upgrade-direct");
                                 break;
                             }
@@ -373,7 +379,13 @@ impl MobileNetClient {
                         let _gate = self.configure_gate.lock().await;
                         if my_gen != self.push_gen.load(Ordering::Acquire) { break; }
                         last_rx = tokio::time::Instant::now();
+                        timeout_probe = false;
                         if let Ok(text) = std::str::from_utf8(&raw) {
+                            if ready_at.is_none() {
+                                if !serde_json::from_str::<Value>(text).is_ok_and(|v| v["type"] == "hello")
+                                    || !self.refresh_path_telemetry(&conn).await { break; }
+                                ready_at = Some(last_rx);
+                            }
                             if let Some(pong_ts) = parse_pong_ts(text) {
                                 let now_ms = SystemTime::now()
                                     .duration_since(UNIX_EPOCH)
@@ -400,14 +412,8 @@ impl MobileNetClient {
         }
         reader_task.abort();
         writer_task.abort();
-        let _gate = self.configure_gate.lock().await;
-        if reset_conn && my_gen == self.push_gen.load(Ordering::Acquire) {
-            if conn.close_reason().is_none() { conn.close(0u32.into(), b"push-reset"); }
-            let mut map = self.conns.lock().await;
-            if map.get(&cfg.peer_endpoint_id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
-                map.remove(&cfg.peer_endpoint_id);
-            }
-        }
+        // 读写流单独结束不代表 QUIC 失效。重建推送流即可，RPC 继续复用连接。
+        ready_at.is_some_and(|t| last_rx.duration_since(t) >= Duration::from_secs(10))
     }
 
     async fn track_push_metadata(
@@ -555,6 +561,7 @@ impl MobileNetClient {
         if changed {
             self.set_telemetry(|t| {
                 t.state = "connected".into();
+                t.last_error = None;
                 t.path_type = path_type;
                 t.rtt_ms = rtt_ms;
             });

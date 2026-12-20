@@ -1,10 +1,10 @@
 # ZiAgent 大型工程低上下文精确维护指南（永久规范）
 
-> **适用范围**：本仓库全量 12 个模块（Rust 8 Crates + `packages/ziagent_protocol` + `packages/ziagent_ui_core` + `apps/desktop` + `apps/mobile`）及所有参与开发/维护的工程师与 AI 编码代理。
+> **适用范围**：全仓 Rust、共享包与桌面、移动客户端。模块边界和实时规模以[生成图谱](../generated/REPO-ATLAS.md)为准，不在本页重复维护数字。
 >
-> **状态**：Accepted（精简高效执行规范：已取消 200K 预算与繁琐审计门禁，验证目标 < 1 分钟）
+> **状态**：Accepted（精简高效执行规范：严格审计聚焦真实结构与文档一致性）
 >
-> **设计目标**：在 18 万–20 万行生产源码规模下，杜绝全量上下文盲载与 Token 浪费，保证**小问题定位、桌面端 UI、手机端优化、协议同步、后端上行→端侧适配、后端 Runtime/工具与架构治理**六大场景 100% 精确修改与零回归踩坑。
+> **设计目标**：在当前 **270,000 行生产源码预算**内，杜绝全量上下文盲载与 Token 浪费，保证**小问题定位、桌面端 UI、手机端优化、协议同步、后端上行→端侧适配、后端 Runtime/工具与架构治理**六大场景 100% 精确修改与零回归踩坑。
 
 ---
 
@@ -159,7 +159,7 @@ flutter test --no-pub
    - 手机端：若需同步该能力，对齐 `apps/mobile/lib/net/iroh_transport_client.dart` → `lib/state/mobile_state_actions.dart` → 目标页面切片。
 4. **6 链机审闭环**：
    ```powershell
-   python -X utf8 scripts/maint-map.py contract --sync
+   python -X utf8 scripts/maint-map.py audit --sync
    python -X utf8 scripts/maint-map.py audit --strict
    ```
 

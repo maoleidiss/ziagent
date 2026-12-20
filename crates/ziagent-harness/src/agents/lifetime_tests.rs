@@ -176,6 +176,30 @@ fn wait_distinguishes_settled_failures_from_pending_or_successful_workers() {
 }
 
 #[test]
+fn delegated_worker_cannot_replace_or_remove_root_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = MockCompletionModel::from_stream_turns([
+        vec![MockStreamEvent::tool_call("set", "todo", json!({"intent_summary":"记录工作步骤", "action":"set", "items":[{"title":"worker"}]})), usage(40)],
+        vec![MockStreamEvent::tool_call("del", "todo", json!({"intent_summary":"清理工作步骤", "action":"update", "remove":["root-step"]})), usage(40)],
+        text_turn("worker complete"),
+    ]);
+    let mut s = open_live(dir.path(), model.clone());
+    let rt = s.harness.rt_mut();
+    let root = s.agent;
+    let mut plan = crate::todo::TodoList::default();
+    plan.title = "root plan".into();
+    plan.revision = 7;
+    rt.store.insert(root, plan);
+    let child = spawn(rt, root, json!({"lifetime":"session"}));
+    finish_child(rt, child);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    let history = serde_json::to_string(&requests[2].chat_history).unwrap();
+    assert!(history.contains("not set") && history.contains("without removing steps"));
+    assert_eq!(rt.store.get::<crate::todo::TodoList>(root).unwrap().revision, 7);
+}
+
+#[test]
 fn mixed_batch_keeps_successful_ids_and_reports_only_failed_shards() {
     let dir = tempfile::tempdir().unwrap();
     let model = MockCompletionModel::from_stream_turns([text_turn("a"), text_turn("b")]);
@@ -188,6 +212,10 @@ fn mixed_batch_keeps_successful_ids_and_reports_only_failed_shards() {
     ]})).unwrap();
     let result = handle_spawn(rt, &req, &args).unwrap().unwrap();
     assert_eq!(result["count"], 2);
+    assert_eq!(result["spawned"][1]["shard"], 3);
+    assert_eq!(result["spawned"][0]["handle"], "@alpha");
+    assert!(result["spawned"][0].get("task").is_none());
+    assert!(result["spawned"][0].get("items").is_none());
     assert_eq!(result["failed"][0]["shard"], 2);
     assert!(result["failed"][0]["error"].as_str().unwrap().contains("taken"));
     let ids: Vec<_> = result["spawned"].as_array().unwrap().iter()

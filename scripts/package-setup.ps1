@@ -41,9 +41,11 @@ if (-not $SkipBuild) {
 }
 
 $pubspec = Get-Content -LiteralPath (Join-Path $projectRoot 'apps/desktop/pubspec.yaml') -Raw
-$m = [regex]::Match($pubspec, '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)')
-if (-not $m.Success) { throw 'Cannot read version from apps/desktop/pubspec.yaml' }
-$appVersion = if ($Version) { $Version } else { $m.Groups[1].Value }
+$m = [regex]::Match($pubspec, '(?m)^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)\s*(?:#.*)?$')
+if (-not $m.Success) { throw 'Cannot read version+build from apps/desktop/pubspec.yaml' }
+$appVersion = $m.Groups[1].Value
+if ($Version -and $Version -cne $appVersion) { throw "Requested version $Version does not match pubspec $appVersion" }
+$desktopVersion = $appVersion + '+' + $m.Groups[2].Value
 
 $releaseDir = Join-Path $projectRoot 'apps\desktop\build\windows\x64\runner\Release'
 $daemonExe = Join-Path $projectRoot 'target\release\ziagent-daemon.exe'
@@ -53,18 +55,46 @@ foreach ($required in @($desktopExe, (Join-Path $releaseDir 'flutter_windows.dll
 }
 $desktopInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($desktopExe)
 if ($desktopInfo.ProductName -cne 'ZiAgent Desktop') { throw 'Release desktop binary is missing ZiAgent branding' }
+if ($desktopInfo.ProductVersion -cne $desktopVersion) {
+    throw "Release desktop version $($desktopInfo.ProductVersion) does not match pubspec $desktopVersion. Rebuild before packaging."
+}
+
+# App-local redistribution: only the desktop x64 CRT from Visual Studio 18's Redist tree.
+# Never harvest DLLs from System32, the IDE, onecore or debug_nonredist.
+function Get-DesktopCrt {
+    $roots = foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+        if ($base) { Join-Path $base 'Microsoft Visual Studio\18\*' }
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $roots += @(& $vswhere -products '*' -version '[18.0,19.0)' -property installationPath)
+    }
+    $candidates = foreach ($root in ($roots | Select-Object -Unique)) {
+        Get-ChildItem -Path (Join-Path $root 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Parent.Parent.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' }
+    }
+    $crt = $candidates | Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+    if (-not $crt) { throw 'Missing Visual Studio 18 VC Redist x64 desktop CRT' }
+    $dlls = Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File
+    foreach ($required in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+        if ($dlls.Name -notcontains $required) { throw "Missing $required in $($crt.FullName)" }
+    }
+    return $dlls
+}
+$crtDlls = @(Get-DesktopCrt)
 
 $stageRoot = Join-Path $env:TEMP ('ziagent-setup-stage-' + [Guid]::NewGuid().ToString('N'))
 $payloadDir = Join-Path $stageRoot 'payload'
 [void][IO.Directory]::CreateDirectory($payloadDir)
 
 $blockedNames = @('config.json', '.env', '.env.*', 'provider_secrets.json', '*.key', '*.pem', '*.pfx',
-    '*.p12', '*.prev.exe', '*.bak', '*.old', '*.tmp', '*.log', '*.jsonl', 'session.json', 'active-desktop.json')
-$blockedPathParts = @('\.ziagent\', '/.ziagent/', '\sessions\', '/sessions/', '\logs\', '/logs/', '\blobs\', '/blobs/', '\instances\')
+    '*.p12', '*.prev.exe', '*.bak', '*.old', '*.tmp', '*.log', '*.jsonl', 'session.json', 'active-desktop.json',
+    '.ziagent-installed-files', '.ziagent-setup.json', 'Uninstall-ZiAgent.exe')
+$blockedPathParts = @('.ziagent', 'sessions', 'logs', 'blobs', 'instances', 'Workspaces')
 function Test-BlockedPath([string]$rel) {
     $leaf = Split-Path -Leaf $rel
     foreach ($pat in $blockedNames) { if ($leaf -like $pat) { return $true } }
-    foreach ($part in $blockedPathParts) { if ($rel.Contains($part)) { return $true } }
+    foreach ($part in ($rel -split '[\\/]')) { if ($blockedPathParts -contains $part) { return $true } }
     return $false
 }
 
@@ -72,10 +102,17 @@ $copied = New-Object System.Collections.Generic.List[object]
 Get-ChildItem -LiteralPath $releaseDir -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($releaseDir.Length + 1)
     if (Test-BlockedPath $rel) { Write-Host "Setup payload skipped blocked artifact: $rel"; return }
+    # Stage each runtime DLL exactly once, from the matching redistributable set below.
+    if ($crtDlls.Name -contains $rel -or $rel -eq 'ziagent-daemon.exe') { return }
     $dest = Join-Path $payloadDir $rel
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
     Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
     $copied.Add([pscustomobject]@{ path = $rel; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() })
+}
+foreach ($dll in $crtDlls) {
+    $dest = Join-Path $payloadDir $dll.Name
+    Copy-Item -LiteralPath $dll.FullName -Destination $dest
+    $copied.Add([pscustomobject]@{ path = $dll.Name; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() })
 }
 if (Test-BlockedPath 'ziagent-daemon.exe') { throw 'Daemon artifact unexpectedly matches the blocklist' }
 Copy-Item -LiteralPath $daemonExe -Destination (Join-Path $payloadDir 'ziagent-daemon.exe') -Force
@@ -143,14 +180,21 @@ $stubDir = Join-Path $stageRoot 'stub'
 $stagedCs = Join-Path $stubDir 'Setup.cs'
 [IO.File]::WriteAllText($stagedCs, $cs, [Text.UTF8Encoding]::new($false))
 $stubZip = Join-Path $stubDir 'payload.zip'
-[IO.Compression.ZipFile]::CreateFromDirectory($payloadDir, $stubZip, [IO.Compression.CompressionLevel]::Optimal, $false)
 $stubExe = Join-Path $stubDir 'stub.exe'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "C# compiler not found: $csc" }
 $cscArgs = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output',
-    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
-    "/out:$stubExe", "/resource:$stubZip,ZiAgentPayload.zip", $stagedCs)
-& $csc @cscArgs
+    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll')
+# The portable ZIP needs no uninstaller. The installed copy contains only the file
+# allowlist and code, not a second copy of the application or the downloaded setup.
+$uninstaller = Join-Path $payloadDir 'Uninstall-ZiAgent.exe'
+$uninstallCs = Join-Path $stubDir 'Uninstall.cs'
+$allowed = (@($copied.path) + 'Uninstall-ZiAgent.exe') -join '", @"'
+[IO.File]::WriteAllText($uninstallCs, $cs.Replace('__UNINSTALL_PATHS__', $allowed), [Text.UTF8Encoding]::new($false))
+& $csc @cscArgs /define:UNINSTALLER "/out:$uninstaller" $uninstallCs
+if ($LASTEXITCODE -ne 0) { throw 'Uninstaller compilation failed' }
+[IO.Compression.ZipFile]::CreateFromDirectory($payloadDir, $stubZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+& $csc @cscArgs "/out:$stubExe" "/resource:$stubZip,ZiAgentPayload.zip" $stagedCs
 if ($LASTEXITCODE -ne 0) { throw 'Installer stub compilation failed' }
 
 $setupPath = Join-Path $OutputDir ("ZiAgent-Setup-" + $appVersion + ".exe")

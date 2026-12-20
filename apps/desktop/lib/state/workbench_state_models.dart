@@ -1341,6 +1341,7 @@ class WorkbenchState {
     this.availableBackends = const [ZiBackendProfile(id: 'local', kind: 'local', daemonReady: true)],
     this.switchingBackend = false,
     this.workspace = '',
+    this.defaultWorkspace = '',
     this.hasCustomWorkspace = false,
     this.recentWorkspaces = const [],
     this.openTabs = const [],
@@ -1359,6 +1360,7 @@ class WorkbenchState {
     this.sidebarWidth = 232.0,
     this.sidebarNavMode = 'sessions',
     this.settingsOpen = false,
+    this.modelGuide = false,
     this.settingsSection = 'general',
     this.searchQuery = '',
     this.searchVisible = false,
@@ -1404,10 +1406,10 @@ class WorkbenchState {
     this.defaultProviders = const [],
     this.adminProviders = const [],
     this.modelCatalogRevision = 0,
-    this.adminDefaultContextWindow = 700000,
-    this.adminCompactionSummaryPercent = 90,
-    this.adminCompactionKeepPercent = 5,
-    this.adminGlobalEffort,
+    this.adminDefaultContextWindow = 400000,
+    this.adminCompactionSummaryPercent = 95,
+    this.adminCompactionKeepPercent = 8,
+    this.adminGlobalEffort = 'max',
     this.adminImageModel,
     this.adminModelsDevCount = 0,
     this.adminModelsDevCached = false,
@@ -1417,10 +1419,16 @@ class WorkbenchState {
   });
 
   final bool connected, connecting, switchingBackend, hasCustomWorkspace, sidebarVisible, settingsOpen, searchVisible, botSearchVisible;
+  final bool modelGuide;
+
+  bool canOfferModelGuide({required bool seen, required bool targeted}) =>
+      !seen && !targeted && connected && activeBackendId == 'local' &&
+      !settingsOpen && !searchVisible && !switchingBackend && savedSessions.isEmpty &&
+      defaultModel.trim().isEmpty && defaultProviders.isEmpty && adminProviders.isEmpty;
   final bool botModalOpen, groupModalOpen, projectModalOpen, usageLoading, schedulesLoading, adminLoaded, adminLoading, adminModelsDevCached, toastIsError;
   final int adminDefaultContextWindow, adminCompactionSummaryPercent, adminCompactionKeepPercent, adminModelsDevCount;
   final String? adminGlobalEffort, adminImageModel;
-  final String transportName, activeBackendId, workspace, sidebarNavMode, settingsSection, searchQuery, sidebarGroupMode, usageSort, defaultModel;
+  final String transportName, activeBackendId, workspace, defaultWorkspace, sidebarNavMode, settingsSection, searchQuery, sidebarGroupMode, usageSort, defaultModel;
   final Map<String, bool> sidebarGroupExpanded;
   /// 置顶键集合：打开会话用 sessionId，纯保存条目用 'saved:uniqueKey'（左栏置顶组 + 顶栏标签靠前共用）。
   final Set<String> pinnedSessionKeys;
@@ -1666,6 +1674,7 @@ class WorkbenchState {
     String? connectionError,
     bool clearConnectionError = false,
     String? workspace,
+    String? defaultWorkspace,
     bool? hasCustomWorkspace,
     List<String>? recentWorkspaces,
     List<String>? openTabs,
@@ -1685,6 +1694,7 @@ class WorkbenchState {
     double? sidebarWidth,
     String? sidebarNavMode,
     bool? settingsOpen,
+    bool? modelGuide,
     String? settingsSection,
     String? searchQuery,
     bool? searchVisible,
@@ -1756,6 +1766,7 @@ class WorkbenchState {
     availableBackends: availableBackends ?? this.availableBackends,
     connectionError: clearConnectionError ? null : (connectionError ?? this.connectionError),
     workspace: workspace ?? this.workspace,
+    defaultWorkspace: defaultWorkspace ?? this.defaultWorkspace,
     hasCustomWorkspace: hasCustomWorkspace ?? this.hasCustomWorkspace,
     recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
     openTabs: openTabs ?? this.openTabs,
@@ -1774,6 +1785,7 @@ class WorkbenchState {
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
     sidebarNavMode: sidebarNavMode ?? this.sidebarNavMode,
     settingsOpen: settingsOpen ?? this.settingsOpen,
+    modelGuide: modelGuide ?? (this.modelGuide && settingsOpen != false && (settingsSection == null || settingsSection == 'models')),
     settingsSection: settingsSection ?? this.settingsSection,
     searchQuery: searchQuery ?? this.searchQuery,
     searchVisible: searchVisible ?? this.searchVisible,
@@ -1836,37 +1848,48 @@ final themePrefsProvider =
     NotifierProvider<ThemePrefsNotifier, ZiThemePrefs>(ThemePrefsNotifier.new);
 
 class ThemePrefsNotifier extends Notifier<ZiThemePrefs> {
-  Timer? _saveTimer;
+  WindowSettings? _store;
+  bool _ready = false;
+
+  File? get preferencesFile => ZiThemePrefs.prefsFile();
 
   @override
   ZiThemePrefs build() {
-    ZiThemePrefs.load().then((loaded) {
-      state = loaded;
-      unawaited(ZiWindowBridge.setDarkMode(loaded.resolvePalette().isDark));
-      unawaited(ZiWindowBridge.syncAutoStart(loaded.autoStart));
-    });
+    final file = preferencesFile;
+    if (file != null) {
+      final store = _store = WindowSettings(file, (raw) {
+        if (!ref.mounted) return;
+        final next = ZiThemePrefs.fromJsonMap(raw);
+        _apply(next, initial: !_ready);
+        _ready = true;
+      });
+      final focus = ZiWindowBridge.onFocusChanged.distinct().listen((active) {
+        unawaited(active ? store.refresh() : store.flush());
+      });
+      ref.onDispose(() { unawaited(focus.cancel()); store.dispose(); });
+      unawaited(store.start());
+    }
     return const ZiThemePrefs();
   }
 
-  void update(ZiThemePrefs Function(ZiThemePrefs) transform) {
-    final next = transform(state);
-    final wasDark = state.resolvePalette().isDark;
-    final isDark = next.resolvePalette().isDark;
-    state = next;
-    if (wasDark != isDark) {
-      unawaited(ZiWindowBridge.setDarkMode(isDark));
+  void _apply(ZiThemePrefs next, {bool initial = false}) {
+    final prev = state;
+    if (initial || prev.resolvePalette().isDark != next.resolvePalette().isDark) {
+      unawaited(ZiWindowBridge.setDarkMode(next.resolvePalette().isDark));
     }
-    // 状态立即生效（滑条跟手），落盘去抖合并到停手 300ms 后一次写入。
-    _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 300), () => unawaited(next.save()));
+    if (initial || prev.autoStart != next.autoStart) {
+      unawaited(ZiWindowBridge.syncAutoStart(next.autoStart));
+    }
+    if (jsonEncode(prev.toJsonMap()) != jsonEncode(next.toJsonMap())) state = next;
   }
 
-  /// 立即落盘当前偏好（滑条松手时调用，去抖窗口内的最后一次修改也不丢失）。
-  void flushSave() {
-    _saveTimer?.cancel();
-    _saveTimer = null;
-    unawaited(state.save());
+  void update(ZiThemePrefs Function(ZiThemePrefs) transform) {
+    final prev = state, next = transform(state);
+    _apply(next);
+    _store?.change(prev.toJsonMap(), next.toJsonMap(), immediate: prev.preset != next.preset || prev.autoStart != next.autoStart);
   }
+
+  void flushSave() => unawaited(_store?.flush());
 
   bool adjustFontScale(double delta) {
     final prev = state.fontScale;

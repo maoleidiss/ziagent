@@ -711,7 +711,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
         _cardBox(p, title: '上下文窗口与自动压缩策略', children: [
           _kvRow('自动摘要触发', '$sumPct%', p),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final pct in const [75, 85, 90, 95])
+            for (final pct in const [60, 75, 85, 90, 95, 100])
               _tagPill('$pct%', sumPct == pct ? p.brandSoft : p.surface, sumPct == pct ? p.brand : p.fgSecondary,
                   border: sumPct == pct ? p.brandRing : p.borderSubtle,
                   onTap: () => unawaited(notifier.updateModelPolicy(compactionSummaryPercent: pct, toast: '压缩触发阈值已设为 $pct%'))),
@@ -719,7 +719,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
           const SizedBox(height: 10),
           _kvRow('压缩保留尾比', '$keepPct%', p),
           Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final kp in const [5, 10, 15, 20])
+            for (final kp in const [5, 8, 10, 15, 20])
               _tagPill('$kp%', keepPct == kp ? p.brandSoft : p.surface, keepPct == kp ? p.brand : p.fgSecondary,
                   border: keepPct == kp ? p.brandRing : p.borderSubtle,
                   onTap: () => unawaited(notifier.updateModelPolicy(compactionKeepPercent: kp, toast: '压缩保留尾比已设为 $kp%'))),
@@ -730,7 +730,7 @@ class _ZiViewSettingsState extends ConsumerState<ZiViewSettings> {
             _tagPill('恢复默认', p.surface, p.fgSecondary,
                 border: p.borderSubtle,
                 onTap: () => unawaited(notifier.updateModelPolicy(resetContextWindow: true, toast: '已恢复默认上下文窗口'))),
-            for (final w in const [(128000, '128K'), (200000, '200K'), (500000, '500K'), (700000, '700K'), (1000000, '1M')])
+            for (final w in const [(128000, '128K'), (200000, '200K'), (400000, '400K'), (500000, '500K'), (700000, '700K'), (1000000, '1M')])
               _tagPill(w.$2, ctxWin == w.$1 ? p.brandSoft : p.surface, ctxWin == w.$1 ? p.brand : p.fgSecondary,
                   border: ctxWin == w.$1 ? p.brandRing : p.borderSubtle,
                   onTap: () => unawaited(notifier.updateModelPolicy(defaultContextWindow: w.$1, toast: '默认上下文窗口已设为 ${w.$2}'))),

@@ -894,9 +894,27 @@ fn load_persisted_saved_meta_cache(
         .unwrap_or_default()
 }
 
+enum WorkspaceDefault {
+    Fixed(PathBuf),
+    Daily(PathBuf),
+}
+
+impl WorkspaceDefault {
+    fn daily(mut today: PathBuf) -> Self {
+        if today.pop() { Self::Daily(today) } else { Self::Fixed(today) }
+    }
+
+    fn path(&self) -> PathBuf {
+        match self {
+            Self::Fixed(p) => p.clone(),
+            Self::Daily(root) => root.join(local_date_ymd()),
+        }
+    }
+}
+
 pub struct SessionManager {
     pub(crate) default_config: std::sync::RwLock<ModelConfig>,
-    default_workspace: std::sync::RwLock<PathBuf>,
+    default_workspace: std::sync::RwLock<WorkspaceDefault>,
     pub(crate) sessions: RwLock<HashMap<String, ManagedSession>>,
     pub(crate) saved_meta_cache: Arc<RwLock<HashMap<PathBuf, (u64, u64, String, Option<String>)>>>,
     pub(crate) catalog_epoch: Arc<AtomicU64>,
@@ -1155,7 +1173,7 @@ impl SessionManager {
         }
         Self {
             default_config: std::sync::RwLock::new(default_config),
-            default_workspace: std::sync::RwLock::new(default_workspace),
+            default_workspace: std::sync::RwLock::new(WorkspaceDefault::Fixed(default_workspace)),
             sessions: RwLock::new(HashMap::new()),
             saved_meta_cache: Arc::new(RwLock::new(saved_meta_cache_init)),
             catalog_epoch: Arc::new(AtomicU64::new(1)),
@@ -1672,11 +1690,17 @@ impl SessionManager {
         })
     }
 
+    /// Only the daemon's implicit default follows the date. CLI paths and custom
+    /// directories (even ones named YYYY-MM-DD) remain exactly as requested.
+    pub fn with_daily_workspace(mut self, daily: bool) -> Self {
+        if daily {
+            self.default_workspace = std::sync::RwLock::new(WorkspaceDefault::daily(self.default_workspace()));
+        }
+        self
+    }
+
     pub fn default_workspace(&self) -> PathBuf {
-        self.default_workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.default_workspace.read().unwrap_or_else(|e| e.into_inner()).path()
     }
 
     pub fn set_default_workspace(&self, requested: Option<&str>) -> Result<(String, bool), String> {
@@ -1688,19 +1712,22 @@ impl SessionManager {
                 }
                 std::fs::create_dir_all(&p)
                     .map_err(|e| format!("无法创建工作区目录 {}：{e}", p.display()))?;
-                let canon = std::fs::canonicalize(&p).unwrap_or(p);
-                let display = strip_win_unc(&canon);
-                write_local_pref_at(&self.local_root, "default_workspace", Some(&display))?;
-                (canon, true)
+                (std::fs::canonicalize(&p).unwrap_or(p), true)
             }
-            None => {
-                write_local_pref_at(&self.local_root, "default_workspace", None)?;
-                resolve_default_desktop_workspace()?
-            }
+            // Validate before removing the override. A reset must never read a
+            // different (e.g. production) instance's preference.
+            None => (crate::daemon_catalog::daily_desktop_workspace()?, false),
         };
-        *self.default_workspace.write().unwrap_or_else(|e| e.into_inner()) = target.clone();
+        let display = strip_win_unc(&target);
+        {
+            let mut ws = self.default_workspace.write().unwrap_or_else(|e| e.into_inner());
+            write_local_pref_at(&self.local_root, "default_workspace", custom.then_some(display.as_str()))?;
+            // Older desktop builds expect this compatibility marker.
+            let _ = write_local_pref_at(&self.local_root, "default_workspace.explicit", custom.then_some("explicit\n"));
+            *ws = if custom { WorkspaceDefault::Fixed(target) } else { WorkspaceDefault::daily(target) };
+        }
         self.notify_catalog_changed("workspace");
-        Ok((strip_win_unc(&target), custom))
+        Ok((display, custom))
     }
 
     pub fn default_model_overview(&self) -> (String, Vec<Value>, Vec<Value>) {

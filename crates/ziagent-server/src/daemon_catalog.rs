@@ -242,12 +242,16 @@ pub(crate) fn write_local_pref_at(
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            std::fs::write(&path, v).map_err(|e| format!("保存 {file} 失败：{e}"))
+            #[cfg(feature = "serve")]
+            let saved = ziagent_tools::fs::write_atomic(&path, v.as_bytes());
+            #[cfg(not(feature = "serve"))]
+            let saved = std::fs::write(&path, v);
+            saved.map_err(|e| format!("保存 {file} 失败：{e}"))
         }
-        None => {
-            let _ = std::fs::remove_file(&path);
-            Ok(())
-        }
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("重置 {file} 失败：{e}")),
+            _ => Ok(()),
+        },
     }
 }
 
@@ -317,21 +321,55 @@ pub fn resolve_default_desktop_workspace() -> Result<(PathBuf, bool), String> {
     resolve_default_desktop_workspace_in(&local_root)
 }
 
-pub fn resolve_default_desktop_workspace_in(local_root: &Path) -> Result<(PathBuf, bool), String> {
-    let home = user_home_dir()?;
-    if let Ok(raw) = std::fs::read_to_string(local_root.join("default_workspace"))
-        && let trimmed = raw.trim()
-        && !trimmed.is_empty()
+// Keep in sync with WorkbenchNotifier._dailyWorkspaceRoot. The dev installer swaps
+// desktop/current[-instance] as a unit; neither it nor a build/temp tree owns user data.
+#[cfg(windows)]
+fn windows_workspace_root(dir: &Path, temp: &Path, zi_home: &Path) -> PathBuf {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let parent = dir.parent().unwrap_or(dir);
+    let path = strip_win_unc(dir).replace('/', "\\").to_ascii_lowercase();
+    let tmp = strip_win_unc(temp).replace('/', "\\").to_ascii_lowercase();
+    let root = if dir.join(".ziagent-setup.json").is_file() {
+        dir.to_path_buf()
+    } else if (name == "current" || name.starts_with("current-") || name == "pending")
+        && parent.ends_with("desktop")
     {
-        let p = PathBuf::from(trimmed);
-        if p.is_absolute() && std::fs::create_dir_all(&p).is_ok() {
+        parent.to_path_buf()
+    } else if path == tmp || path.starts_with(&format!("{tmp}\\"))
+        || path.contains("\\target\\") || path.contains("\\build\\windows\\")
+    {
+        zi_home.join("desktop")
+    } else {
+        dir.to_path_buf()
+    };
+    root.join("Workspaces")
+}
+
+pub(crate) fn daily_desktop_workspace() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let root = {
+        let exe = std::env::current_exe().map_err(|e| format!("无法定位安装目录：{e}"))?;
+        let dir = exe.parent().ok_or("无法定位安装目录")?;
+        windows_workspace_root(dir, &std::env::temp_dir(), &ziagent_home_dir()?)
+    };
+    #[cfg(not(windows))]
+    let root = user_home_dir()?.join("ziagent");
+    let daily = root.join(local_date_ymd());
+    std::fs::create_dir_all(&daily)
+        .map_err(|e| format!("无法创建默认工作区 {}：{e}", daily.display()))?;
+    Ok(std::fs::canonicalize(&daily).unwrap_or(daily))
+}
+
+pub fn resolve_default_desktop_workspace_in(local_root: &Path) -> Result<(PathBuf, bool), String> {
+    if let Ok(raw) = std::fs::read_to_string(local_root.join("default_workspace")) {
+        let p = PathBuf::from(raw.trim());
+        if p.is_absolute() {
+            // An offline custom drive must not stop IPC startup or silently retarget new chats.
+            // open_or_attach creates the directory (or reports its error) when actually needed.
             return Ok((std::fs::canonicalize(&p).unwrap_or(p), true));
         }
     }
-    let daily = home.join("ziagent").join(local_date_ymd());
-    std::fs::create_dir_all(&daily)
-        .map_err(|e| format!("无法创建默认工作区 {}：{e}", daily.display()))?;
-    Ok((std::fs::canonicalize(&daily).unwrap_or(daily), false))
+    Ok((daily_desktop_workspace()?, false))
 }
 
 pub(crate) fn load_probed_cache(home: &Path) -> BTreeMap<String, ProbedProviderCache> {

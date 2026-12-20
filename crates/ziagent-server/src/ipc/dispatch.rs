@@ -17,19 +17,51 @@ use super::{
     sub_inc,
 };
 
-/// 订阅代次表（代次计数与句柄表同锁）：`generations` 单调计数不随句柄移除而丢失，
-/// 使 Unsubscribe/Close/Delete 能作废 ack 等待中的 pending Subscribe（防僵尸流任务在退订后复活）；
-/// `handles` 值为 (插入时代次, 流任务句柄)。锁内禁止 await。
+/// 每个连接、每个会话最多一个订阅（含等待 ACK 的订阅），在读取请求时按线序登记。
+/// 代次在连接内单调递增，退订可直接移除槽位，不为历史会话保留计数表。锁内禁止 await。
 #[derive(Default)]
 pub(super) struct SubTables {
-    pub(super) generations: HashMap<String, u64>,
-    pub(super) handles: HashMap<String, (u64, tokio::task::JoinHandle<()>)>,
+    next: u64,
+    slots: HashMap<String, (u64, Option<tokio::task::JoinHandle<()>>)>,
 }
 
-fn bump_sub_generation(table: &mut SubTables, sid: &str) -> u64 {
-    let generation = table.generations.entry(sid.to_owned()).or_insert(0);
-    *generation += 1;
-    *generation
+impl SubTables {
+    pub(super) fn begin(&mut self, counts: &SessionSubCounts, sid: &str) -> u64 {
+        self.next += 1;
+        // 另一窗口关闭会话时，本窗口可能正等发送队列腾出 ACK 槽位，不能误关底层会话。
+        match self.slots.insert(sid.to_owned(), (self.next, None)) {
+            None => sub_inc(counts, sid),
+            Some((_, Some(old))) => old.abort(),
+            Some((_, None)) => {}
+        }
+        self.next
+    }
+
+    pub(super) fn finish(
+        &mut self, counts: &SessionSubCounts, sid: &str, generation: u64,
+        stream: Option<impl Future<Output = ()> + Send + 'static>,
+    ) {
+        let Some((current, handle)) = self.slots.get_mut(sid) else { return };
+        if *current != generation { return; }
+        if let Some(stream) = stream {
+            *handle = Some(tokio::spawn(stream));
+        } else {
+            self.cancel(counts, sid);
+        }
+    }
+
+    pub(super) fn cancel(&mut self, counts: &SessionSubCounts, sid: &str) -> usize {
+        let Some((_, handle)) = self.slots.remove(sid) else { return sub_count(counts, sid) };
+        if let Some(task) = handle { task.abort(); }
+        sub_dec(counts, sid)
+    }
+
+    pub(super) fn disconnect(&mut self, counts: &SessionSubCounts) {
+        for (sid, (_, handle)) in self.slots.drain() {
+            if let Some(task) = handle { task.abort(); }
+            sub_dec(counts, &sid);
+        }
+    }
 }
 
 pub(super) struct IpcSessionCtx {
@@ -109,21 +141,8 @@ pub(super) async fn dispatch_ipc_request(
             IpcRequest::CloseSession { id, session_id } => {
                 let mgr = manager.clone();
                 let tx = out_tx.clone();
-                let subs_ref = subs.clone();
-                let sub_counts = session_subs.clone();
+                let remaining = subs.lock().await.cancel(session_subs, &session_id);
                 tokio::spawn(async move {
-                    // bump 代次作废 pending Subscribe，并移除/abort 本地流任务（计数配平）。
-                    let removed = {
-                        let mut table = subs_ref.lock().await;
-                        bump_sub_generation(&mut table, &session_id);
-                        table.handles.remove(&session_id)
-                    };
-                    let remaining = if let Some((_, h)) = removed {
-                        h.abort();
-                        sub_dec(&sub_counts, &session_id)
-                    } else {
-                        sub_count(&sub_counts, &session_id)
-                    };
                     let res = if remaining > 0 {
                         Ok(RpcBody::Closed { session_id })
                     } else {
@@ -138,18 +157,8 @@ pub(super) async fn dispatch_ipc_request(
             IpcRequest::DeleteSession { id, session_id } => {
                 let mgr = manager.clone();
                 let tx = out_tx.clone();
-                let subs_ref = subs.clone();
-                let sub_counts = session_subs.clone();
+                subs.lock().await.cancel(session_subs, &session_id);
                 tokio::spawn(async move {
-                    let removed = {
-                        let mut table = subs_ref.lock().await;
-                        bump_sub_generation(&mut table, &session_id);
-                        table.handles.remove(&session_id)
-                    };
-                    if let Some((_, h)) = removed {
-                        h.abort();
-                        sub_dec(&sub_counts, &session_id);
-                    }
                     let res = mgr
                         .delete_session(&session_id)
                         .await
@@ -184,19 +193,9 @@ pub(super) async fn dispatch_ipc_request(
                 let tx = out_tx.clone();
                 let subs_ref = subs.clone();
                 let sub_counts = session_subs.clone();
+                let generation = subs.lock().await.begin(session_subs, &session_id);
                 tokio::spawn(async move {
-                    // 先在锁内 bump 代次并移除/abort 旧流任务（旧任务此前已成功 insert 计数，移除即配平 dec）；
-                    // ack 等待期间并发的 Unsubscribe/Close/Delete/新 Subscribe 再 bump 即可作废本次订阅。
-                    let my_gen = {
-                        let mut table = subs_ref.lock().await;
-                        let generation = bump_sub_generation(&mut table, &session_id);
-                        if let Some((_, old)) = table.handles.remove(&session_id) {
-                            old.abort();
-                            sub_dec(&sub_counts, &session_id);
-                        }
-                        generation
-                    };
-                    match mgr.subscribe(&session_id).await {
+                    let stream = match mgr.subscribe(&session_id).await {
                         Ok(rx) => {
                             let ack = body_rpc_reply(
                                 id,
@@ -204,56 +203,23 @@ pub(super) async fn dispatch_ipc_request(
                                     session_id: session_id.clone(),
                                 }),
                             );
-                            if !send_push(&tx, &ack).await {
-                                // 发送失败：未 spawn、未 insert、未 inc；旧任务已在 bump 时配平。
-                                return;
-                            }
-                            let sid = session_id.clone();
-                            let task = tokio::spawn(stream_session_deltas(sid, rx, tx, tail_limit));
-                            let mut table = subs_ref.lock().await;
-                            if table.generations.get(&session_id).copied() == Some(my_gen) {
-                                // 代次未变才 insert+inc；插入时 prev 句柄必须 abort 并配平（防御并行插入路径）。
-                                if let Some((_, prev)) =
-                                    table.handles.insert(session_id.clone(), (my_gen, task))
-                                {
-                                    prev.abort();
-                                    sub_dec(&sub_counts, &session_id);
-                                }
-                                sub_inc(&sub_counts, &session_id);
-                            } else {
-                                // 代次已变：本次订阅已被退订/关闭/删除或更新的 Subscribe 作废，
-                                // abort 新任务且不计数（从未 inc，无需配平）。
-                                task.abort();
-                            }
+                            send_push(&tx, &ack).await.then(|| {
+                                stream_session_deltas(session_id.clone(), rx, tx, tail_limit)
+                            })
                         }
                         Err(e) => {
                             let _ = send_push(&tx, &body_rpc_reply(id, Err(e))).await;
+                            None
                         }
-                    }
+                    };
+                    // 校验代次之后才能启动流，避免过期订阅抢先发出第一帧。
+                    subs_ref.lock().await.finish(&sub_counts, &session_id, generation, stream);
                 });
                 None
             }
             IpcRequest::Unsubscribe { id, session_id } => {
-                let tx = out_tx.clone();
-                let subs_ref = subs.clone();
-                let sub_counts = session_subs.clone();
-                tokio::spawn(async move {
-                    let removed = {
-                        let mut table = subs_ref.lock().await;
-                        bump_sub_generation(&mut table, &session_id);
-                        table.handles.remove(&session_id)
-                    };
-                    if let Some((_, h)) = removed {
-                        h.abort();
-                        sub_dec(&sub_counts, &session_id);
-                    }
-                    let _ = send_push(
-                        &tx,
-                        &body_rpc_reply(id, Ok(RpcBody::Unsubscribed { session_id })),
-                    )
-                    .await;
-                });
-                None
+                subs.lock().await.cancel(session_subs, &session_id);
+                Some(body_rpc_reply(id, Ok(RpcBody::Unsubscribed { session_id })))
             }
             IpcRequest::LoadHistoryBefore {
                 id,

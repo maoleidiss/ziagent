@@ -30,7 +30,7 @@ fn default_avatar_eyes() -> String {
     "marks".to_owned()
 }
 fn default_group_round_limit() -> u32 {
-    32
+    999
 }
 fn default_registered() -> bool {
     true

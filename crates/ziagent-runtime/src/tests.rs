@@ -181,6 +181,28 @@ async fn steer_soft_yield_and_mixed_tool_batch_settle_atomically() {
     assert!(serialized.contains("半截正文") && serialized.contains("已接管插话并全部结算"));
 }
 
+#[test]
+fn frozen_names_share_live_definitions_and_skip_removed_tools() {
+    let mut store = EntityStore::new();
+    let agent = store.spawn();
+    store.insert(agent, FrozenOfferedTools(["echo".to_owned()].into()));
+    let mut registry = ToolRegistry::new();
+    registry.register_dynamic(
+        ziagent_core::tool::DynamicTool::new(
+            ToolName::new("echo").unwrap(),
+            "changed",
+            serde_json::json!({"type":"string"}),
+            |_| Box::pin(async { Ok(ToolOutput::text("ok")) }),
+        ),
+        ToolOptions::default(),
+    );
+    let (defs, resident) = registry.offered(&store, agent);
+    assert_eq!(resident, 1);
+    assert!(std::sync::Arc::ptr_eq(&defs[0], &registry.offered(&store, agent).0[0]));
+    assert!(registry.remove("echo"));
+    assert!(registry.offered(&store, agent).0.is_empty());
+}
+
 #[tokio::test]
 async fn failed_and_restarted_turns_use_kept_halt_while_user_stop_keeps_stopped_marker() {
     #[derive(Clone)]

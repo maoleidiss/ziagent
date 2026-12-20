@@ -45,6 +45,8 @@ class ZiLaunchConfig {
   final String? openGroupId, openBotKey, openBotTopic, openAgentSessionId, openAgentId;
   final String? openPreviewKind, previewSessionId, previewSpecPath, title, instanceName, localDir;
 
+  bool get isWebPreviewWindow => isNewWindow && (openPreviewKind == 'browser' || openPreviewKind == 'game');
+
   bool get hasExplicitTarget =>
       fresh ||
       attachSessionId != null ||
@@ -106,7 +108,7 @@ class ZiLaunchConfig {
     return ZiLaunchConfig(
       isNewWindow: isNewWindow,
       fresh: fresh,
-      gpuPreview: gpuPreview,
+      gpuPreview: gpuPreview && isNewWindow && (prevKind == 'browser' || prevKind == 'game'),
       attachSessionId: attachSid,
       openSavedName: savedName,
       workspace: ws,
@@ -479,8 +481,8 @@ static bool _autoStartActive = false;
         _applyImageCacheBudget();
         unawaited(setSkiaCacheBytes(activeSkiaCacheBytes));
       }
-      if (launchConfig.gpuPreview) {
-        // GPU 预览窗被拉起即应到前台：本进程自激活并同步焦点状态，否则窗在
+      if (launchConfig.isWebPreviewWindow) {
+        // 预览窗被拉起即应到前台：本进程自激活并同步焦点状态，否则窗在
         // 后台时网页视图按后台门控永不创建（原生焦点事件到不了 Dart）。
         unawaited(() async {
           for (final d in const [400, 1500, 3000]) {
@@ -635,15 +637,12 @@ static bool _autoStartActive = false;
     }
   }
 
+  // 新开与恢复预览窗均不隐式开启 GPU。仅独立网页/游戏窗可显式选择。
   static Future<bool> spawnNewWindow(List<String> args, {bool record = true}) async {
-    // 网页/小游戏预览窗必须走 GPU 进程（主窗口恒 SwiftShader、零 GPU）；
-    // 在此统一补旗标，登记表记录的也是补旗标后的参数，恢复拉起同样走 GPU。
-    final needsGpu = args.any((a) => a == '--open-preview=browser' || a == '--open-preview=game');
-    final effectiveArgs = (needsGpu && !args.contains('--gpu-preview')) ? [...args, '--gpu-preview'] : args;
     bool ok;
     if (Platform.isWindows) {
       try {
-        ok = (await _channel.invokeMethod<bool>('spawnNewWindow', effectiveArgs)) == true;
+        ok = (await _channel.invokeMethod<bool>('spawnNewWindow', args)) == true;
       } catch (e) {
         DesktopLogger.warn('bridge', 'spawnNewWindow failed: $e');
         return false;
@@ -652,7 +651,7 @@ static bool _autoStartActive = false;
       try {
         await Process.start(
           Platform.resolvedExecutable,
-          ['--new-window', ...effectiveArgs],
+          ['--new-window', ...args],
           mode: ProcessStartMode.detached,
         );
         ok = true;
@@ -660,7 +659,7 @@ static bool _autoStartActive = false;
         return false;
       }
     }
-    if (ok && record) _recordSecondaryWindow(effectiveArgs);
+    if (ok && record) _recordSecondaryWindow(args);
     return ok;
   }
 
@@ -849,7 +848,10 @@ static bool _autoStartActive = false;
 
   /// 启动时对账：绕过进程内缓存强制重写，保证升级换路径后注册表仍指向当前 exe。
   static Future<void> syncAutoStart(bool enabled) async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows || launchConfig.instanceName != null || launchConfig.localDir != null ||
+        Platform.environment.containsKey('FLUTTER_TEST') || Platform.environment.containsKey('ZIAGENT_INSTANCE')) {
+      return;
+    }
     _autoStartActive = !enabled;
     await setAutoStart(enabled);
   }

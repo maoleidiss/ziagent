@@ -575,6 +575,7 @@ async fn run_ipc_session<R: AsyncRead + Unpin>(
         }
     }
 
+    ctx.subs.lock().await.disconnect(&ctx.session_subs);
     let pending_to_cancel: Vec<crate::gateway::PlatformId> = ctx.pending_pair_platforms
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -590,10 +591,6 @@ async fn run_ipc_session<R: AsyncRead + Unpin>(
     bot_task.abort();
     sched_task.abort();
     gateway_task.abort();
-    for (sid, (_generation, handle)) in ctx.subs.lock().await.handles.drain() {
-        handle.abort();
-        sub_dec(&ctx.session_subs, &sid);
-    }
 }
 
 fn fail_rpc_reply(id: String, failure: Option<Failure>, error: Option<String>) -> IpcPush {
@@ -798,7 +795,10 @@ async fn stream_session_deltas(
     let mut seq = 0u64;
     let epoch = NEXT_DESKTOP_STREAM_EPOCH
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    loop {
+    views.mark_changed(); // 首次订阅也需要立即取当前视图。
+    while views.changed().await.is_ok() {
+        // 队列满时先等槽位，期间由 watch 合并更新；只从上一份实际入队的视图计算差分。
+        let Ok(permit) = out_tx.reserve().await else { return };
         let raw_next = views.borrow_and_update().clone();
         if raw_next.ready {
             let win_next = match tail_limit {
@@ -826,25 +826,16 @@ async fn stream_session_deltas(
                         delta.base_seq = seq;
                     }
                 }
+                let Ok(frame) = encode_frame(&IpcPush::Patch {
+                    session_id: session_id.clone(),
+                    patch: Box::new(patch),
+                }) else { return };
+                permit.send(frame);
                 seq += 1;
-                if !send_push(
-                    &out_tx,
-                    &IpcPush::Patch {
-                        session_id: session_id.clone(),
-                        patch: Box::new(patch),
-                    },
-                )
-                .await
-                {
-                    return;
-                }
                 prev = Some(win_next);
             }
         }
         if raw_next.closed {
-            return;
-        }
-        if views.changed().await.is_err() {
             return;
         }
     }

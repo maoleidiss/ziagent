@@ -27,17 +27,23 @@ class BotAvatarSpec {
   BotAvatarSpec copyWith({String? shape, String? color, String? eyes}) => BotAvatarSpec(shape: shape ?? this.shape, color: color ?? this.color, eyes: eyes ?? this.eyes);
 }
 
+const int kDefaultGroupRoundLimit = 999;
+
+int? parseGroupRoundLimit(Object? value) {
+  final limit = value is int ? value : int.tryParse(value?.toString() ?? '', radix: 10);
+  return limit != null && limit >= 2 && limit <= 999 ? limit : null;
+}
+
 class BotGlobalSettingsView {
-  const BotGlobalSettingsView({this.defaultWorkspace, this.defaultGroupRoundLimit = 32, this.isolateGroupWorktrees = false, this.effectiveDefaultWorkspace = ''});
+  const BotGlobalSettingsView({this.defaultWorkspace, this.defaultGroupRoundLimit = kDefaultGroupRoundLimit, this.isolateGroupWorktrees = false, this.effectiveDefaultWorkspace = ''});
   final String? defaultWorkspace;
   final int defaultGroupRoundLimit;
   final bool isolateGroupWorktrees;
   final String effectiveDefaultWorkspace;
 
   factory BotGlobalSettingsView.fromMap(Map<Object?, Object?> m) {
-    final limit = _asInt(m['default_group_round_limit']);
     return BotGlobalSettingsView(
-      defaultWorkspace: _optStr(m['default_workspace']), defaultGroupRoundLimit: limit > 0 ? limit : 8,
+      defaultWorkspace: _optStr(m['default_workspace']), defaultGroupRoundLimit: parseGroupRoundLimit(m['default_group_round_limit']) ?? kDefaultGroupRoundLimit,
       isolateGroupWorktrees: m['isolate_group_worktrees'] == true, effectiveDefaultWorkspace: _str(m['effective_default_workspace']),
     );
   }
@@ -215,7 +221,7 @@ class BotRefView {
 }
 
 class GroupRecordView {
-  const GroupRecordView({required this.id, required this.name, required this.members, required this.coordinator, this.autoRoundLimit = 32, this.paused = false, this.updatedAtMs = 0, this.lastMessagePreview, this.waitingForUser = false});
+  const GroupRecordView({required this.id, required this.name, required this.members, required this.coordinator, this.autoRoundLimit = kDefaultGroupRoundLimit, this.paused = false, this.updatedAtMs = 0, this.lastMessagePreview, this.waitingForUser = false});
   final String id, name;
   final List<BotRefView> members;
   final BotRefView coordinator;
@@ -224,11 +230,10 @@ class GroupRecordView {
   final String? lastMessagePreview;
 
   factory GroupRecordView.fromMap(Map<Object?, Object?> m) {
-    final lim = _asInt(m['auto_round_limit']);
     return GroupRecordView(
       id: _str(m['id']), name: _str(m['name']), members: _mapList(m['members'], BotRefView.fromMap),
       coordinator: m['coordinator'] is Map ? BotRefView.fromMap(m['coordinator'] as Map) : const BotRefView(name: ''),
-      autoRoundLimit: lim > 0 ? lim : 32, paused: m['paused'] == true,
+      autoRoundLimit: parseGroupRoundLimit(m['auto_round_limit']) ?? kDefaultGroupRoundLimit, paused: m['paused'] == true,
       updatedAtMs: _asInt(m['updated_at_ms']), lastMessagePreview: _optStr(m['last_message_preview']), waitingForUser: m['waiting_for_user'] == true,
     );
   }

@@ -395,8 +395,8 @@ impl ToolRegistry {
         agent: Entity,
     ) -> (Vec<Arc<ToolDefinition>>, usize) {
         let mut list: Vec<&RegisteredTool> = if let Some(frozen) = store.get::<FrozenOfferedTools>(agent) {
-            self.all_enabled()
-                .filter(|t| frozen.0.contains(&t.name))
+            // Resolve only resident names against live definitions; never copy schemas or revive removed tools.
+            frozen.0.iter().filter_map(|name| self.tools.get(name)).filter(|t| t.enabled)
                 .collect()
         } else {
             let loaded = store.get::<LoadedTools>(agent);

@@ -23,7 +23,7 @@
 
 - **严禁手改生成文件**：`lib/theme/{design_tokens,icons}.g.dart`、`lib/l10n/strings.g.dart` 必须通过 `scripts/sync_open_design.py`（双语 `EXTRA_I18N`）同步生成。
 - **版本号递增铁律**：桌面端遵循 `0.10.0` 起步（两小数点四位数）规则，每次改动按 [versioning.md](../../docs/governance/versioning.md) 同步 `pubspec.yaml`、`Runner.rc` 与 `sync_open_design.py`。
-- **守住低内存与静置 `0% CPU`**：Windows 强制锁定 Skia + SwiftShader（已彻底移除 GPU 模式与重负载 `liveBlur` / `BackdropFilter`；左侧栏与顶栏通过 WIC 缩略模糊桌面壁纸映射到 `ZiAuroraBackdrop` 实现零开销轻透玻璃感；禁 WebView2 / `flutter_acrylic`）；动态数字用 `ZiHopNumber`；光标与旋转动画走窗口焦点/可见门控；`ZiSelectableArea` 严禁包在列表外层。
+- **守住低内存与静置 `0% CPU`**：Windows 主窗锁定 Skia + SwiftShader；网页与游戏副窗不默认注入 GPU 参数，仅接受显式选择。沿用现有预览插件，初始化/加载超时回退，保留系统浏览器入口。禁止引入新的网页容器或重负载 `liveBlur` / `BackdropFilter` / `flutter_acrylic`；动态数字用 `ZiHopNumber`；光标与旋转动画走窗口焦点/可见门控；`ZiSelectableArea` 严禁包在列表外层。
 - **防重造与细粒度状态铁律**：严禁全状态 `ref.watch(workbenchProvider)`（必用 `.select(...)`）与 `state/*.dart` 反向导入 `widgets/`；与 `ziagent_ui_core` 同名的适配桥严格 ≤140 行，新增跨端能力优先扩展 `packages/ziagent_ui_core`。
 - **纯 UI 定位免读后端**：改桌面 UI 先跑 `maint-map.py ui "<中文文案>"` 或 `brief desktop "<词>"`；改 `packages/ziagent_ui_core` 共享组件时同步核对 `apps/mobile`；后端上行变动先看 `maint-map.py contract-diff`。
 - 最小验证：`apps/desktop` 内 `dart analyze lib`（按需补跑 `flutter test --no-pub test/desktop_core_test.dart` 与 `sync_open_design.py --check`）。

@@ -63,7 +63,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
   final Set<String> _loadingEarlierSessions = {};
   final Map<String, ({int catalogEpoch, int modelsEpoch, int personalSeq})> _helloEpochs = {};
   final Map<String, ({int catalogEpoch, int modelsEpoch, int personalSeq})> _syncedEpochs = {};
-  DateTime? _lastConnectedSyncAt;
+  bool _resumePending = false;
   int _syncFailStreak = 0;
   Timer? _historyTimer;
   String? _mirroringHost;
@@ -356,9 +356,13 @@ class MobileNotifier extends Notifier<MobileAppState> {
     }
     _subs.clear();
     _subs.add(client.telemetryUpdates.listen((t) {
-      if (_disposed) return;
+      if (_disposed || !state.isPaired ||
+          (t.peerEndpointId.isNotEmpty && t.peerEndpointId != _activeHostId)) {
+        return;
+      }
       final wasOffline = !state.telemetry.isConnected;
       if (!t.isConnected) {
+        if (!wasOffline) _resumePending = true;
         _lastStreamSeq.clear();
         _streamEpoch.clear();
         if (_activeHostId != null) _helloEpochs.remove(_activeHostId);
@@ -366,12 +370,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
       state = state.copyWith(telemetry: t);
       if (wasOffline && t.isConnected) {
         _queueHistory();
-        final now = DateTime.now();
-        if (_lastConnectedSyncAt == null ||
-            now.difference(_lastConnectedSyncAt!) >=
-                const Duration(seconds: 1)) {
-          unawaited(_onConnectedSync());
-        }
+        unawaited(_onConnectedSync());
       }
     }));
     _subs.add(client.hostHintUpdates.listen(_handleHostHintUpdate));
@@ -1002,7 +1001,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
     try {
       await client.driver.configureMulti(vault, sessionId: state.activeSessionId);
       await AndroidShellChannel.startLinkServiceVault(vault);
-      if (!_disposed) await _onConnectedSync();
+      if (!_disposed) await _refreshLink();
     } catch (e) {
       if (!_disposed) showToast('连接 PC 失败：$e');
     }
@@ -1010,46 +1009,64 @@ class MobileNotifier extends Notifier<MobileAppState> {
 
   Future<void> onAppResumed() async {
     if (_disposed || !state.isPaired) return;
+    // MainActivity 仅在服务已退出时拉起。恢复不是换网，已有拨号/退避归原生监督器。
+    _resumePending = true;
+    _helloEpochs.remove(_activeHostId);
     try {
-      await AndroidShellChannel.startLinkServiceVault(state.hostsVault);
+      await _refreshLink(resuming: true);
     } catch (_) {}
-    try {
-      final live = await client.driver.telemetry();
-      if (_disposed) return;
-      state = state.copyWith(telemetry: live);
-      if (!live.isConnected) {
-        await client.driver.networkChanged();
-      } else {
-        final now = DateTime.now();
-        if (_lastConnectedSyncAt == null ||
-            now.difference(_lastConnectedSyncAt!) >=
-                const Duration(seconds: 2)) {
-          await _onConnectedSync();
-        }
-      }
-    } catch (_) {}
+  }
+
+  Future<void> _refreshLink({bool resuming = false}) async {
+    final hid = _activeHostId;
+    final prior = state.telemetry;
+    final live = await client.driver.telemetry();
+    if (_disposed || hid != _activeHostId ||
+        (live.peerEndpointId.isNotEmpty && live.peerEndpointId != hid)) {
+      return;
+    }
+    // 查询期间可能已收到更近的推送，不倒写旧状态。
+    if (identical(prior, state.telemetry)) state = state.copyWith(telemetry: live);
+    if (state.telemetry.isConnected) {
+      await _onConnectedSync();
+    } else if (resuming && state.telemetry.state == 'disconnected') {
+      await _connectVault(state.hostsVault);
+    }
   }
 
   Future<void> _onConnectedSync() {
     final existing = _inFlightConnectedSync;
     if (existing != null) return existing;
-    final run = _runConnectedSync();
+    final run = _drainConnectedSync();
     _inFlightConnectedSync = run;
     return run.whenComplete(() {
       if (identical(_inFlightConnectedSync, run)) _inFlightConnectedSync = null;
     });
   }
 
-  Future<void> _runConnectedSync() async {
-    if (_disposed) return;
-    _lastConnectedSyncAt = DateTime.now();
+  Future<void> _drainConnectedSync() async {
+    // 退后台会清空 UI 队列。旧同步尚未结束时合并成一次尾随补齐，不按时间吞掉恢复。
+    do {
+      if (_disposed || !state.telemetry.isConnected) return;
+      final resume = _resumePending;
+      _resumePending = false;
+      await _runConnectedSync(resume);
+    } while (_resumePending);
+  }
+
+  Future<void> _runConnectedSync(bool resume) async {
     final hid = _activeHostId;
     final hello = hid == null ? null : _helloEpochs[hid];
     final synced = hid == null ? null : _syncedEpochs[hid];
     var catalogSynced = true;
     var modelsSynced = true;
     var personalSynced = true;
-    final needCatalog = hello == null ||
+    // 恢复窗口内跳过的增量不可直接拼接；当前会话先补快照，不依赖目录查询成功。
+    final sid = state.activeSessionId;
+    final snapshot = resume && sid != null && sid.isNotEmpty && !MobileAppState.isLocalDraftId(sid)
+        ? selectSession(sid, closeDrawer: false, refreshSnapshot: true)
+        : null;
+    final needCatalog = resume || hello == null ||
         synced == null ||
         hello.catalogEpoch == 0 ||
         hello.catalogEpoch != synced.catalogEpoch ||
@@ -1064,7 +1081,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
               ? (await client.fetchCatalogIfChanged(knownEpoch: syncedEpoch) ?? state.catalog)
               : await client.fetchCatalog());
       final cat = fetchedCat;
-      if (_disposed || hid != _activeHostId) return;
+      if (_disposed || hid != _activeHostId || !state.telemetry.isConnected) return;
       final mergedCat = _mergeCatalogWithLocalDrafts(cat);
       if (needCatalog) {
         state = state.copyWith(catalog: mergedCat);
@@ -1089,7 +1106,10 @@ class MobileNotifier extends Notifier<MobileAppState> {
 
       final desiredSid = state.activeSessionId;
       if (desiredSid != null && desiredSid.isNotEmpty) {
-        if (MobileAppState.isLocalDraftId(desiredSid)) {
+        if (snapshot != null && sid == desiredSid && (mergedCat.open.any((s) => s.sessionId == desiredSid) ||
+            !mergedCat.saved.any((s) => s.sessionId == desiredSid || s.name == desiredSid))) {
+          await snapshot;
+        } else if (MobileAppState.isLocalDraftId(desiredSid)) {
           // 保留用户正在编辑的本地新建草稿，不强制切换或覆盖
         } else if (mergedCat.open.any((s) => s.sessionId == desiredSid)) {
           await selectSession(desiredSid, closeDrawer: false);
@@ -1116,10 +1136,10 @@ class MobileNotifier extends Notifier<MobileAppState> {
         }));
       }
     }
-    if (_disposed) return;
+    if (_disposed || hid != _activeHostId || !state.telemetry.isConnected) return;
     unawaited(refreshBotsAndGroups());
     unawaited(refreshPersonalStatus());
-    final needModels = hello == null ||
+    final needModels = resume || hello == null ||
         synced == null ||
         hello.modelsEpoch == 0 ||
         hello.modelsEpoch != synced.modelsEpoch ||
@@ -1137,7 +1157,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
     }
     final botSid = state.activeBotSessionId;
     if (botSid != null && botSid.isNotEmpty) {
-      final cachedBot = state.sessions[botSid];
+      final cachedBot = resume ? null : state.sessions[botSid];
       unawaited(client
           .subscribeSession(
         botSid,
@@ -1145,7 +1165,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
         cached: cachedBot,
       )
           .then((view) {
-        if (_disposed) return;
+        if (_disposed || hid != _activeHostId || state.activeBotSessionId != botSid) return;
         final map = _upsertAndPruneSessions(
           state.sessions,
           botSid,
@@ -1160,7 +1180,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
       unawaited(client.subscribeGroup(grpId).catchError((_) {}));
       unawaited(refreshActiveGroup(grpId));
     }
-    final needPersonal = hello == null ||
+    final needPersonal = resume || hello == null ||
         hid == null ||
         store.pendingOutboxCount > 0 ||
         hello.personalSeq == 0 ||
@@ -1355,10 +1375,8 @@ class MobileNotifier extends Notifier<MobileAppState> {
     await AndroidShellChannel.saveHostVault(nextVault);
     try {
       await client.switchHost(hostId, sessionId: restoredSid);
-      await _onConnectedSync();
-      if (state.tab == MobileTab.home) {
-        unawaited(ensurePersonalCompanion());
-      }
+      _resumePending = true;
+      await _refreshLink();
       showToast('已切换至 ${target.displayName}');
     } catch (e) {
       if (!_disposed) showToast('切换电脑失败：$e');
@@ -1679,7 +1697,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
 
   // ── Page 1: Sessions ────────────────────────────────────────────────────
 
-  Future<void> selectSession(String sessionId, {bool closeDrawer = true}) async {
+  Future<void> selectSession(String sessionId, {bool closeDrawer = true, bool refreshSnapshot = false}) async {
     if (MobileAppState.isLocalDraftId(sessionId)) {
       final prevSid = state.activeSessionId;
       state = state.copyWith(
@@ -1691,7 +1709,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
       }
       return;
     }
-    if (state.activeSessionId == sessionId && state.loadingSessionIds.contains(sessionId)) return;
+    if (!refreshSnapshot && state.activeSessionId == sessionId && state.loadingSessionIds.contains(sessionId)) return;
     final gen = ++_selectSessionGen;
     final prevSid = state.activeSessionId;
     final hid = _activeHostId;
@@ -1705,7 +1723,7 @@ class MobileNotifier extends Notifier<MobileAppState> {
     state = state.copyWith(
       activeSessionId: sessionId,
       drawerOpen: closeDrawer ? false : state.drawerOpen,
-      botChatOpen: false,
+      botChatOpen: closeDrawer || prevSid != sessionId ? false : state.botChatOpen,
       hostLastSessions: nextLast,
       loadingSessionIds: initLoading, sessionFailure: '',
     );
@@ -1739,8 +1757,8 @@ class MobileNotifier extends Notifier<MobileAppState> {
     try {
       final view = await client.subscribeSession(
         sessionId,
-        knownRev: cached?.eventRevision,
-        cached: cached,
+        knownRev: refreshSnapshot ? null : cached?.eventRevision,
+        cached: refreshSnapshot ? null : cached,
       );
       if (_disposed || hid != _activeHostId || _pendingSwitchDeltas[sessionId] != pending) return;
       final consumedSeq = client.takeLastPushResolvedSeq(sessionId);

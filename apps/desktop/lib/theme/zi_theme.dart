@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -133,7 +132,7 @@ abstract final class ZiMotion {
 
 class ZiThemePrefs {
   const ZiThemePrefs({
-    this.preset = ZiThemePreset.orange,
+    this.preset = ZiThemePreset.ice,
     this.frostOpacity = ZiDesignMetrics.defaultFrostOpacity,
     this.frostBlur = ZiDesignMetrics.defaultFrostBlur,
     this.frostSaturation = ZiDesignMetrics.defaultFrostSaturation,
@@ -158,8 +157,8 @@ class ZiThemePrefs {
     this.bottomRightItems = defaultBottomRightItems,
     this.showBottomBar = true,
     this.showBottomWorkdir = true,
-    this.showBottomCompactions = true,
-    this.showBottomTokens = true,
+    this.showBottomCompactions = false,
+    this.showBottomTokens = false,
     this.showBottomCache = true,
     this.showBottomSpeed = true,
     this.showBottomElapsed = true,
@@ -169,15 +168,13 @@ class ZiThemePrefs {
     this.visualComponents = false,
     this.notifyOnFinish = true,
     this.preventSleep = true,
-    this.updateChannel = 'stable',
-    this.autoDownloadUpdate = true,
     this.autoArchiveDays = 'never',
-this.autoStart = false,
+    this.autoStart = true,
   });
 
   static const List<String> defaultSidebarBottomOrder = ['usage', 'schedules', 'connections', 'platform'];
-  static const List<String> defaultBottomLeftItems = ['workdir'];
-  static const List<String> defaultBottomRightItems = ['compactions', 'tokens', 'cache', 'speed', 'elapsed', 'cost'];
+  static const List<String> defaultBottomLeftItems = ['workdir', 'compactions'];
+  static const List<String> defaultBottomRightItems = ['tokens', 'cost', 'cache', 'speed', 'elapsed'];
 
   final ZiThemePreset preset;
   final double frostOpacity;
@@ -225,10 +222,8 @@ this.autoStart = false,
   final bool visualComponents;
   final bool notifyOnFinish;
   final bool preventSleep;
-  final String updateChannel; // stable | beta | nightly
-  final bool autoDownloadUpdate;
   final String autoArchiveDays; // never | 30 | 90
-final bool autoStart;
+  final bool autoStart;
 
   static bool isDarkPreset(ZiThemePreset p) =>
       p == ZiThemePreset.deepBlue || p == ZiThemePreset.pureBlack;
@@ -379,10 +374,8 @@ final bool autoStart;
     bool? visualComponents,
     bool? notifyOnFinish,
     bool? preventSleep,
-    String? updateChannel,
-    bool? autoDownloadUpdate,
     String? autoArchiveDays,
-bool? autoStart,
+    bool? autoStart,
   }) {
     var nextEnterAction = enterAction ?? this.enterAction;
     var nextSendShortcut = sendShortcut != null ? _normalizeShortcut(sendShortcut) : this.sendShortcut;
@@ -445,10 +438,8 @@ bool? autoStart,
       visualComponents: visualComponents == true ? false : (visualComponents ?? this.visualComponents),
       notifyOnFinish: notifyOnFinish ?? this.notifyOnFinish,
       preventSleep: preventSleep ?? this.preventSleep,
-      updateChannel: const {'stable', 'beta', 'nightly'}.contains(updateChannel) ? updateChannel! : this.updateChannel,
-      autoDownloadUpdate: autoDownloadUpdate ?? this.autoDownloadUpdate,
       autoArchiveDays: autoArchiveDays ?? this.autoArchiveDays,
-autoStart: autoStart ?? this.autoStart,
+      autoStart: autoStart ?? this.autoStart,
     );
   }
 
@@ -460,21 +451,10 @@ autoStart: autoStart ?? this.autoStart,
         ZiThemePreset.orange => ZiDesignPalette.light,
       };
 
-  static Future<ZiThemePrefs> load() async {
-    final file = _prefsFile();
-    if (file == null || !await file.exists()) return const ZiThemePrefs();
-    try {
-      final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      return ZiThemePrefs.fromJsonMap(raw);
-    } catch (_) {
-      return const ZiThemePrefs();
-    }
-  }
-
   factory ZiThemePrefs.fromJsonMap(Map<String, dynamic> raw) {
       final presetRaw = (raw['preset'] ?? '').toString();
       final legacyMode = (raw['color_mode'] ?? '').toString();
-      final legacyLight = (raw['light_preset'] ?? 'orange').toString();
+      final legacyLight = (raw['light_preset'] ?? 'ice').toString();
       final legacyDark = (raw['dark_preset'] ?? 'deepBlue').toString();
       final preset = switch (presetRaw) {
         'ice' => ZiThemePreset.ice,
@@ -548,8 +528,8 @@ autoStart: autoStart ?? this.autoStart,
         bottomRightItems: bottomNorm.right,
         showBottomBar: raw['show_bottom_bar'] != false,
         showBottomWorkdir: raw['show_bottom_workdir'] != false,
-        showBottomCompactions: raw['show_bottom_compactions'] != false,
-        showBottomTokens: raw['show_bottom_tokens'] != false,
+        showBottomCompactions: raw['show_bottom_compactions'] == true,
+        showBottomTokens: raw['show_bottom_tokens'] == true,
         showBottomCache: raw['show_bottom_cache'] != false,
         showBottomSpeed: raw['show_bottom_speed'] != false,
         showBottomElapsed: raw['show_bottom_elapsed'] != false,
@@ -559,14 +539,10 @@ autoStart: autoStart ?? this.autoStart,
         visualComponents: false,
         notifyOnFinish: raw['notify_on_finish'] != false,
         preventSleep: raw['prevent_sleep'] != false,
-        updateChannel: const {'stable', 'beta', 'nightly'}.contains(raw['update_channel'])
-            ? raw['update_channel'].toString()
-            : 'stable',
-        autoDownloadUpdate: raw['auto_download_update'] != false,
         autoArchiveDays: const {'never', '30', '90'}.contains(raw['auto_archive_days'])
             ? raw['auto_archive_days'].toString()
             : 'never',
-        autoStart: raw['auto_start'] == true,
+        autoStart: raw['auto_start'] != false,
       );
   }
 
@@ -610,20 +586,11 @@ autoStart: autoStart ?? this.autoStart,
       'visual_components': visualComponents,
       'notify_on_finish': notifyOnFinish,
       'prevent_sleep': preventSleep,
-      'update_channel': updateChannel,
-      'auto_download_update': autoDownloadUpdate,
       'auto_archive_days': autoArchiveDays,
       'auto_start': autoStart,
     };
 
-  Future<void> save() async {
-    final file = _prefsFile();
-    if (file == null) return;
-    await file.parent.create(recursive: true);
-    await file.writeAsString(jsonEncode(toJsonMap()));
-  }
-
-  static File? _prefsFile() {
+  static File? prefsFile() {
     final ziHome = DesktopLogger.resolveZiHomeDir();
     if (ziHome == null) return null;
     return File(

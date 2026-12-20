@@ -31,22 +31,22 @@ impl RetryPolicy {
         if !report.is_retryable() || report.kind == ErrorKind::Cancelled {
             return Verdict::Final;
         }
-        // 长流已产出数据后被中间层掉断：请求本身有效，换新连接立即重试（不等待网络恢复）。
-        if report.code.as_deref() == Some(ErrorReport::STREAM_INTERRUPTED_CODE) {
-            if retries >= self.max_retries {
-                return Verdict::GaveUp(self.gave_up_message(retries));
-            }
-            return Verdict::Retry(Duration::from_millis(500));
+        if retries >= self.max_retries {
+            return Verdict::GaveUp(self.gave_up_message(retries));
         }
-        if report.is_network_offline() {
-            if let Some(asked) = report.retry_after(now)
-                && asked <= self.max_asked_wait
-            {
-                return Verdict::Retry(asked);
-            }
-            if retries < 2 {
-                return Verdict::Retry(self.backoff(retries));
-            }
+        // 过期的 HTTP 日期或零值不应绕开退避；有效提示同样受等待上限约束。
+        let asked = report.retry_after(now).filter(|wait| !wait.is_zero());
+        if let Some(wait) = asked
+            && wait > self.max_asked_wait
+        {
+            return Verdict::GaveUp(format!(
+                "the provider asks to wait {} s before the next call (`[retry] max_wait_secs` \
+                 is {})",
+                wait.as_secs(),
+                self.max_asked_wait.as_secs()
+            ));
+        }
+        if asked.is_none() && report.is_network_offline() && retries >= 2 {
             let wait = if self.first_backoff >= Duration::from_secs(1) {
                 let wait_secs = match retries {
                     2 => 5,
@@ -62,26 +62,23 @@ impl RetryPolicy {
             };
             return Verdict::WaitForNetwork(wait);
         }
-        if retries >= self.max_retries {
-            return Verdict::GaveUp(self.gave_up_message(retries));
-        }
-        match report.retry_after(now) {
-            Some(asked) if asked > self.max_asked_wait => Verdict::GaveUp(format!(
-                "the provider asks to wait {} s before the next call (`[retry] max_wait_secs` \
-                 is {})",
-                asked.as_secs(),
-                self.max_asked_wait.as_secs()
-            )),
-            Some(asked) if std::time::Instant::now().checked_add(asked).is_none() => {
-                Verdict::GaveUp(format!(
-                    "the provider asks to wait {} s before the next call, longer than this \
-                     machine's clock counts",
-                    asked.as_secs()
-                ))
+        let wait = if report.code.as_deref() == Some(ErrorReport::STREAM_INTERRUPTED_CODE) {
+            // 只给首次断流一次快速换连接机会；连续中断改走抖动退避，服务端提示为下限。
+            if retries == 0 {
+                asked.unwrap_or(Duration::from_millis(500).min(self.max_backoff))
+            } else {
+                self.backoff(retries - 1).max(asked.unwrap_or_default())
             }
-            Some(asked) => Verdict::Retry(asked),
-            None => Verdict::Retry(self.backoff(retries)),
+        } else {
+            asked.unwrap_or_else(|| self.backoff(retries))
+        };
+        if std::time::Instant::now().checked_add(wait).is_none() {
+            return Verdict::GaveUp(format!(
+                "the retry delay of {} s is longer than this machine's clock counts",
+                wait.as_secs()
+            ));
         }
+        Verdict::Retry(wait)
     }
 
     /// 重试耗尽时的统一说明：区分尝试次数与重试次数，避免计数语义混淆。
@@ -98,7 +95,7 @@ impl RetryPolicy {
     pub fn backoff(&self, retries: u32) -> Duration {
         let doubled = self.first_backoff.saturating_mul(1 << retries.min(16));
         let wait = doubled.min(self.max_backoff);
-        wait.saturating_sub(wait * fastrand::u32(0..250) / 1000)
+        wait.saturating_sub(wait / 1000 * fastrand::u32(0..250))
     }
 }
 
@@ -181,12 +178,44 @@ mod stream_interrupted_tests {
     }
 
     #[test]
-    fn stream_interrupted_retries_without_backoff_wait() {
-        // 已产出数据后被中间层掐断：请求本身有效，换新连接秒级重试，不走指数退避。
-        let verdict = RetryPolicy::DEFAULT.verdict(&interrupted_report(), 0, SystemTime::now());
-        assert_eq!(verdict, Verdict::Retry(Duration::from_millis(500)));
-        let verdict = RetryPolicy::DEFAULT.verdict(&interrupted_report(), 2, SystemTime::now());
-        assert_eq!(verdict, Verdict::Retry(Duration::from_millis(500)));
+    fn stream_interrupted_recovers_fast_once_then_backs_off_with_jitter() {
+        let policy = RetryPolicy { max_backoff: Duration::from_secs(6), ..RetryPolicy::DEFAULT };
+        let verdict = |retries| policy.verdict(&interrupted_report(), retries, SystemTime::now());
+        assert_eq!(verdict(0), Verdict::Retry(Duration::from_millis(500)));
+        for (retry, cap) in [(1, 2), (2, 4), (3, 6), (5, 6)] {
+            let cap = Duration::from_secs(cap);
+            assert!(matches!(verdict(retry), Verdict::Retry(wait) if (cap * 3 / 4..=cap).contains(&wait)));
+        }
+    }
+
+    #[test]
+    fn provider_hints_respect_limits_even_for_interrupted_and_offline_errors() {
+        let policy = RetryPolicy::DEFAULT;
+        let now = SystemTime::now();
+        for mut report in [interrupted_report(), interrupted_report().with_network_offline()] {
+            report.message = "try again in 12s".into();
+            for retries in [0, 2] {
+                assert_eq!(policy.verdict(&report, retries, now), Verdict::Retry(Duration::from_secs(12)));
+            }
+            assert!(matches!(policy.verdict(&report, policy.max_retries, now), Verdict::GaveUp(_)));
+            report.message = "try again in 301s".into();
+            assert!(matches!(policy.verdict(&report, 0, now), Verdict::GaveUp(_)));
+        }
+        let mut report = interrupted_report();
+        for hint in ["try again in 0s", "try again in 1ms"] {
+            report.message = hint.into();
+            assert!(matches!(policy.verdict(&report, 2, now), Verdict::Retry(wait) if wait >= Duration::from_secs(3)));
+        }
+        let offline = interrupted_report().with_network_offline();
+        assert_eq!(policy.verdict(&offline, 2, now), Verdict::WaitForNetwork(Duration::from_secs(5)));
+        assert!(matches!(policy.verdict(&offline, policy.max_retries, now), Verdict::GaveUp(_)));
+        let huge = RetryPolicy {
+            first_backoff: Duration::MAX,
+            max_backoff: Duration::MAX,
+            ..policy
+        };
+        let wait = huge.backoff(u32::MAX);
+        assert!(wait >= Duration::MAX / 4 * 3);
     }
 
     #[test]
@@ -200,7 +229,7 @@ mod stream_interrupted_tests {
         .with_code(ErrorReport::STREAM_INTERRUPTED_CODE);
         assert!(!report.is_network_offline());
         let verdict = RetryPolicy::DEFAULT.verdict(&report, 1, SystemTime::now());
-        assert_eq!(verdict, Verdict::Retry(Duration::from_millis(500)));
+        assert!(matches!(verdict, Verdict::Retry(_)));
     }
 
     #[test]

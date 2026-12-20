@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -752,13 +751,15 @@ class ZiIpcClient {
   final _unexpectedDisconnects = StreamController<String>.broadcast();
   final _pendingRpc = <String, Completer<Map<Object?, Object?>>>{};
   // 在途只读请求合并表：同一目标（目录/打开/订阅）的并发重复调用复用同一未来，根治快速连点把请求洪泛到守护进程。
-  final _inflightShared = <String, Future<Map<Object?, Object?>>>{};
+  final _inflightShared = <String, ({int? tailLimit, Future<Map<Object?, Object?>> op})>{};
   final _pendingPongs = <int, Completer<int>>{};
   Completer<Map<Object?, Object?>>? _helloCompleter;
   Uint8List _rxBuf = Uint8List(_rxInitCap);
   int _rxRead = 0;
   int _rxWrite = 0;
-  final Queue<Uint8List> _txQueue = Queue<Uint8List>();
+  // 插入有序：以本次请求的 Completer 为键，超时时可直接移除尚未写入的帧。
+  final _txQueue = <Object, Uint8List>{};
+  int _txQueuedBytes = 0;
   int _txOffset = 0;
   StreamSubscription<RawSocketEvent>? _sub;
   StreamSubscription<List<int>>? _procStdoutSub;
@@ -1188,7 +1189,8 @@ class ZiIpcClient {
     if (sock == null) return;
     try {
       while (_txQueue.isNotEmpty) {
-        final head = _txQueue.first;
+        final waiter = _txQueue.keys.first;
+        final head = _txQueue[waiter]!;
         final written = sock.write(head, _txOffset, head.length - _txOffset);
         if (written <= 0) {
           sock.writeEventsEnabled = true;
@@ -1196,7 +1198,8 @@ class ZiIpcClient {
         }
         _txOffset += written;
         if (_txOffset >= head.length) {
-          _txQueue.removeFirst();
+          _txQueue.remove(waiter);
+          _txQueuedBytes -= head.length;
           _txOffset = 0;
         }
       }
@@ -1316,9 +1319,18 @@ class ZiIpcClient {
     }
   }
 
-  void _sendFrame(Map<String, Object?> payload) {
+  void _discardUnsent(Object waiter) {
+    // 已写过帧头或部分载荷就必须写完，不能破坏下一帧边界。
+    if (_txOffset != 0 && identical(_txQueue.keys.first, waiter)) return;
+    _txQueuedBytes -= _txQueue.remove(waiter)?.length ?? 0;
+  }
+
+  void _sendFrame(Map<String, Object?> payload, Object waiter) {
     if (_closed) throw ZiIpcException('IPC 客户端已关闭');
+    if (_txQueue.length >= 256) throw ZiIpcException('IPC 发送队列已满');
     final body = mp.serialize(payload);
+    if (body.length > _maxFrameBytes) throw ZiIpcException('IPC 请求超出单帧上限');
+    if (_txQueuedBytes + body.length > _maxFrameBytes) throw ZiIpcException('IPC 发送队列已满');
     final frame = Uint8List(8 + body.length)..setRange(0, 4, _magic);
     ByteData.sublistView(frame, 4, 8).setUint32(0, body.length, Endian.little);
     frame.setRange(8, frame.length, body);
@@ -1326,37 +1338,34 @@ class ZiIpcClient {
     if (proc != null) {
       try {
         proc.stdin.add(frame);
-        return;
       } catch (e) {
         DesktopLogger.error('ipc', 'WSL stdio write error', e);
         _failAll('WSL IPC 通道写入错误：$e');
-        throw ZiIpcException('WSL IPC 通道写入错误：$e');
       }
+      return;
     }
     final sock = _socket!;
-    if (_txQueue.isEmpty) {
-      try {
+    try {
+      if (_txQueue.isEmpty) {
         final written = sock.write(frame);
         if (written >= frame.length) return;
-        _txQueue.addLast(frame);
         _txOffset = written > 0 ? written : 0;
-        sock.writeEventsEnabled = true;
-        return;
-      } catch (e) {
-        DesktopLogger.error('ipc', 'Socket write error', e);
-        _failAll('IPC 通道写入错误：$e');
-        throw ZiIpcException('IPC 通道写入错误：$e');
       }
+      _txQueue[waiter] = frame;
+      _txQueuedBytes += frame.length;
+      sock.writeEventsEnabled = true;
+    } catch (e) {
+      // 调用方仍会 await waiter；重复抛出会让 completeError 无人接收。
+      DesktopLogger.error('ipc', 'Socket write error', e);
+      _failAll('IPC 通道写入错误：$e');
     }
-    _txQueue.addLast(frame);
-    sock.writeEventsEnabled = true;
   }
 
   // 本地冷启动握手要等后端先扫完会话目录再回 HelloAck（WSL 桥已放宽到 15 秒同理），默认 8 秒防慢目录误杀首连。
   Future<Map<Object?, Object?>> _handshake(String token, {Duration timeout = const Duration(seconds: 8)}) {
     final c = Completer<Map<Object?, Object?>>();
     _helloCompleter = c;
-    _sendFrame({'type': 'hello', 'protocol_version': protocolVersion, 'token': token, 'client_name': 'ziagent-desktop'});
+    _sendFrame({'type': 'hello', 'protocol_version': protocolVersion, 'token': token, 'client_name': 'ziagent-desktop'}, c);
     return c.future.timeout(timeout);
   }
 
@@ -1366,7 +1375,7 @@ class ZiIpcClient {
     _pendingRpc[id] = c;
     req['id'] = id;
     try {
-      _sendFrame(req);
+      _sendFrame(req, c);
       final resp = await c.future.timeout(timeout);
       if (resp['ok'] != true) {
         final err = (resp['error'] ?? '请求失败').toString();
@@ -1377,19 +1386,23 @@ class ZiIpcClient {
     } finally {
       // 超时/发送抛错时按身份摘表项，防等待表随超时次数无界增长；响应已由分发处摘除时为 no-op，
       // 身份校验防误删同 id 的后续请求（id 单调递增下实际不会复用，仍守约）。
-      if (identical(_pendingRpc[id], c)) _pendingRpc.remove(id);
+      if (identical(_pendingRpc[id], c)) {
+        _pendingRpc.remove(id);
+        _discardUnsent(c);
+      }
     }
   }
 
   /// 只读/打开类请求的在途合并：键相同且尚未完成时直接复用，不再重复发往守护进程。
   Future<Map<Object?, Object?>> _rpcShared(String key, Map<String, Object?> req, {Duration timeout = const Duration(seconds: 25)}) {
     final existing = _inflightShared[key];
-    if (existing != null) return existing;
+    final tailLimit = req['tail_limit'] as int?;
+    if (existing != null && existing.tailLimit == tailLimit) return existing.op;
     late final Future<Map<Object?, Object?>> op;
     op = _rpc(req, timeout: timeout).whenComplete(() {
-      if (identical(_inflightShared[key], op)) _inflightShared.remove(key);
+      if (identical(_inflightShared[key]?.op, op)) _inflightShared.remove(key);
     });
-    _inflightShared[key] = op;
+    _inflightShared[key] = (tailLimit: tailLimit, op: op);
     return op;
   }
 
@@ -1397,10 +1410,11 @@ class ZiIpcClient {
     final c = Completer<int>();
     _pendingPongs[ts] = c;
     try {
-      _sendFrame({'type': 'ping', 'ts_ms': ts});
+      _sendFrame({'type': 'ping', 'ts_ms': ts}, c);
       await c.future.timeout(const Duration(seconds: 2));
     } finally {
       if (identical(_pendingPongs[ts], c)) _pendingPongs.remove(ts);
+      _discardUnsent(c);
     }
   }
 
@@ -1453,7 +1467,8 @@ class ZiIpcClient {
   }
 
   Future<void> subscribe(String sessionId, {int? tailLimit = 60, Duration timeout = const Duration(seconds: 12)}) async {
-    await _rpcShared('sub:$sessionId|${tailLimit ?? 0}', {
+    // 一个会话只有一条推送流。切换窗口后再切回也必须重新订阅，不能复用旧 ACK。
+    await _rpcShared('sub:$sessionId', {
       'type': 'subscribe',
       'session_id': sessionId,
       if (tailLimit != null && tailLimit > 0) 'tail_limit': tailLimit,
@@ -1487,15 +1502,18 @@ class ZiIpcClient {
     });
   }
   Future<void> unsubscribe(String sessionId) async {
+    _inflightShared.remove('sub:$sessionId');
     await _rpc({'type': 'unsubscribe', 'session_id': sessionId});
   }
   Future<void> closeSession(String sessionId) async {
+    _inflightShared.remove('sub:$sessionId');
     await _rpc({'type': 'close_session', 'session_id': sessionId});
   }
   Future<void> shutdownDaemon() async {
     await _rpc({'type': 'shutdown_daemon'});
   }
   Future<void> deleteSession(String sessionId) async {
+    _inflightShared.remove('sub:$sessionId');
     await _rpcData({'type': 'delete_session', 'session_id': sessionId});
   }
   Future<void> deleteSavedSession({String? workspace, String? name, String? sessionDir}) async {
@@ -2040,6 +2058,7 @@ class ZiIpcClient {
     }
     _pendingRpc.clear();
     _txQueue.clear();
+    _txQueuedBytes = 0;
     _txOffset = 0;
     for (final c in _pendingPongs.values) {
       if (!c.isCompleted) c.completeError(err);

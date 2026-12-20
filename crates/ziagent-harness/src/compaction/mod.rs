@@ -56,8 +56,8 @@ impl Default for CompactionOptions {
             auto_compact: true,
             model: None,
             max_failures: 3,
-            summary_percent: 90,
-            keep_percent: 5,
+            summary_percent: 95,
+            keep_percent: 8,
             locked: false,
             locked_context_limit: None,
         }
@@ -218,7 +218,7 @@ pub fn contract() -> Value {
         "schema": schemars::schema_for!(Slots),
         "prompts": policy(0).summarizer.prompts,
         "request": "cache-safe prefix fork 0..cut (or isolated SideCall on overflow/custom model); no <runtime_ledger> accumulation",
-        "thresholds": {"summary_percent": 90, "keep_percent": 5, "keep_tokens_min": 4000, "keep_tokens_max_conv_ratio": 0.75, "speculative_lead_bounds": [12000, 48000]},
+        "thresholds": {"summary_percent": 95, "keep_percent": 8, "keep_tokens_min": 4000, "keep_tokens_max_conv_ratio": 0.75, "speculative_lead_bounds": [12000, 48000]},
         "auto_compact": "forced_on",
         "overflow_repairs": 3,
         "reasoning": "cache-safe fork matches parent prefix; isolated fallback uses off/low/minimum budget"
@@ -732,8 +732,8 @@ pub(crate) fn hysteresis_band(window: usize) -> usize {
 }
 
 pub(crate) fn validate_thresholds(summary: u8, keep: u8) -> Result<(), String> {
-    if !(60..=120).contains(&summary) || !(1..=40).contains(&keep) {
-        return Err("压缩阈值无效：需满足 60<=summary<=120 且 1<=keep<=40".into());
+    if !(60..=100).contains(&summary) || !(1..=40).contains(&keep) {
+        return Err("压缩阈值无效：需满足 60<=summary<=100 且 1<=keep<=40".into());
     }
     Ok(())
 }
@@ -778,7 +778,7 @@ fn apply_pref_thresholds(opts: &mut CompactionOptions, prefs: &CompactionPrefere
         return;
     }
     opts.auto_compact = true;
-    let next_summary = prefs.summary_percent.unwrap_or(opts.summary_percent);
+    let next_summary = prefs.summary_percent.unwrap_or(opts.summary_percent).min(100);
     let next_keep = prefs.keep_percent.unwrap_or(opts.keep_percent);
     if validate_thresholds(next_summary, next_keep).is_ok() {
         opts.summary_percent = next_summary;
@@ -886,7 +886,7 @@ pub(crate) fn configure_defaults(
         .get::<CompactionPreferences>(agent)
         .cloned()
         .unwrap_or_default();
-    let eff_summary = prefs.summary_percent.unwrap_or(summary_percent);
+    let eff_summary = prefs.summary_percent.unwrap_or(summary_percent).min(100);
     let eff_keep = prefs.keep_percent.unwrap_or(keep_percent);
     let (summary, keep) = if validate_thresholds(eff_summary, eff_keep).is_ok() {
         (eff_summary, eff_keep)

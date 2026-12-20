@@ -49,23 +49,24 @@ class _ZiAgentMobileAppState extends ConsumerState<ZiAgentMobileApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || !mounted) return;
     final fg = state == AppLifecycleState.resumed;
-    if (_isForeground != fg && mounted) {
+    final changed = fg != _isForeground;
+    if (changed) {
       setState(() => _isForeground = fg);
+      unawaited(AndroidShellChannel.setUiForeground(fg));
+      if (!AndroidShellChannel.isAndroid) {
+        unawaited(ref.read(mobileTransportProvider).driver.setUiActive(fg));
+      }
     }
-    unawaited(AndroidShellChannel.setUiForeground(fg));
-    if (!AndroidShellChannel.isAndroid) {
-      unawaited(ref.read(mobileTransportProvider).driver.setUiActive(fg));
-    }
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
+    if (changed && !fg) {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
       ziTrimMarkdownCache();
       ref.read(mobileProvider.notifier).trimMemoryCaches();
     }
     if (fg) {
-      unawaited(ref.read(mobileProvider.notifier).onAppResumed());
+      if (changed) unawaited(ref.read(mobileProvider.notifier).onAppResumed());
       unawaited(
         AndroidShellChannel.consumePendingLaunchAction().then((act) {
           if (act != null && mounted) {

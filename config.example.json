@@ -1,18 +1,10 @@
 {
-  "model": "gpt-5.4",
+  "model": "",
   "timeout_secs": 300,
-  "context_window": 700000,
-  "providers": {
-    "openai": {
-      "name": "OpenAI",
-      "base_url": "https://api.openai.com/v1",
-      "protocol": "openai_responses"
-    }
-  },
-  "models": {
-    "gpt-5.4": {
-      "provider": "openai",
-      "model": "gpt-5.4"
-    }
-  }
+  "context_window": 400000,
+  "global_effort": "max",
+  "compaction_summary_percent": 95,
+  "compaction_keep_percent": 8,
+  "providers": {},
+  "models": {}
 }

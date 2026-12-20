@@ -1653,7 +1653,14 @@ class _ZiSlotTabBarState extends ConsumerState<ZiSlotTabBar> {
   Widget build(BuildContext context) {
     final p = widget.palette;
     final prefs = widget.prefs;
-    final wb = ref.watch(workbenchProvider);
+    // Ignore settings, usage and transport ticks unrelated to the tab strip.
+    ref.watch(workbenchProvider.select((w) => (
+      w.split, w.openTabs, w.activeSessionId, w.activeGroupId, w.previews,
+      w.sessions, w.groupViews, w.unreadDoneSids, w.pinnedSessionKeys,
+      w.bots, w.botSessionKeys, w.hibernatedTitles, w.knownSessionTitles,
+      w.sessionNames, w.savedSessions, w.freshNewSessionIds, w.sessionWorkspaces, w.workspace,
+    )));
+    final wb = ref.read(workbenchProvider);
     final notifier = ref.read(workbenchProvider.notifier);
     final slot = widget.slot;
     final slotTabs = wb.paneTabsFor(slot);

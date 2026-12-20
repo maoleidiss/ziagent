@@ -42,10 +42,14 @@ class ZiLinkService : Service() {
     private var pollThread: Thread? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var physicalNetCallback: ConnectivityManager.NetworkCallback? = null
-    @Volatile
-    private var lastNetNotifyMs: Long = 0L
     private val netExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "zi-net-evt").apply { isDaemon = true }
+    }
+    private val networkHandler = Handler(Looper.getMainLooper())
+    private val notifyNetwork = Runnable {
+        if (running.get() && ZiNetBridge.isLoaded) {
+            netExecutor.execute { ZiNetBridge.nativeNetworkChanged() }
+        }
     }
     @Volatile
     private var lastConfiguredJson: String? = null
@@ -57,10 +61,17 @@ class ZiLinkService : Service() {
     private var lastStatusPathType: String = ""
     private var lastStatusLabel: String = ""
     private var lastStatusNotifMs: Long = 0L
+    private val islandSignatures = ConcurrentHashMap<String, String>()
+    private val islandTitles = ConcurrentHashMap<String, String>()
+    private val busySessions = ConcurrentHashMap<String, Boolean>()
+    @Volatile private var islandOwner = ""
+    @Volatile private var islandMode = 0 // 1 任务中 2 等待确认
 
     override fun onCreate() {
         super.onCreate()
-        ZiNetBridge.ensureInitialized(applicationContext)
+        if (ZiNetBridge.ensureInitialized(applicationContext)) {
+            ZiNetBridge.nativeSetUiActive(uiForeground.get())
+        }
         ensureChannels(this)
         registerScreenReceiver()
     }
@@ -155,6 +166,8 @@ class ZiLinkService : Service() {
             return START_NOT_STICKY
         }
 
+        val configJson = intent?.getStringExtra(EXTRA_CONFIG_JSON) ?: CredentialVault.load(this)
+        if (running.get() && configJson == lastConfiguredJson) return START_STICKY
         ZiNetBridge.ensureInitialized(applicationContext)
         serviceAlive.set(true)
         val notif = buildStatusNotification("正在维持与 PC 工作站的加密连接")
@@ -164,11 +177,12 @@ class ZiLinkService : Service() {
             startForeground(NOTIF_STATUS_ID, notif)
         }
 
-        val configJson = intent?.getStringExtra(EXTRA_CONFIG_JSON) ?: CredentialVault.load(this)
         if (!configJson.isNullOrBlank() && ZiNetBridge.isLoaded && configJson != lastConfiguredJson) {
             lastConfiguredJson = configJson
             netExecutor.execute {
-                ZiNetBridge.nativeConfigure(configJson)
+                if (ZiNetBridge.nativeConfigure(configJson) != 0 && lastConfiguredJson == configJson) {
+                    lastConfiguredJson = null
+                }
             }
         }
 
@@ -192,12 +206,10 @@ class ZiLinkService : Service() {
         stopSelf()
     }
 
-    private fun notifyNetworkChangedDebounced(now: Long) {
-        if ((now - lastNetNotifyMs) < 800L) return
-        lastNetNotifyMs = now
-        if (ZiNetBridge.isLoaded) {
-            netExecutor.execute { ZiNetBridge.nativeNetworkChanged() }
-        }
+    private fun notifyNetworkChangedDebounced() {
+        // 合并 lost → available → addresses，待新链路就绪再刷新一次。
+        networkHandler.removeCallbacks(notifyNetwork)
+        networkHandler.postDelayed(notifyNetwork, 850L)
     }
 
     private fun registerNetworkObserver() {
@@ -214,12 +226,10 @@ class ZiLinkService : Service() {
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) m = m or 2
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) m = m or 4
                     if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) m = m or 8
-                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) m = m or 16
                     return m
                 }
 
                 override fun onAvailable(network: Network) {
-                    val now = System.currentTimeMillis()
                     val handle = network.networkHandle
                     if (!hasBaseline) {
                         hasBaseline = true
@@ -228,24 +238,23 @@ class ZiLinkService : Service() {
                     }
                     if (handle != lastNetHandle) {
                         lastNetHandle = handle
-                        notifyNetworkChangedDebounced(now)
+                        lastCapsMask = -1
+                        notifyNetworkChangedDebounced()
                     }
                 }
 
                 override fun onLost(network: Network) {
-                    val now = System.currentTimeMillis()
                     if (hasBaseline && network.networkHandle == lastNetHandle) {
                         lastNetHandle = -1L
                         lastCapsMask = -1
-                        notifyNetworkChangedDebounced(now)
+                        notifyNetworkChangedDebounced()
                     }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val now = System.currentTimeMillis()
                     val handle = network.networkHandle
                     val mask = capabilityMask(caps)
-                    if (!hasBaseline) {
+                    if (!hasBaseline || (handle == lastNetHandle && lastCapsMask == -1)) {
                         hasBaseline = true
                         lastNetHandle = handle
                         lastCapsMask = mask
@@ -254,7 +263,7 @@ class ZiLinkService : Service() {
                     if (handle != lastNetHandle || mask != lastCapsMask) {
                         lastNetHandle = handle
                         lastCapsMask = mask
-                        notifyNetworkChangedDebounced(now)
+                        notifyNetworkChangedDebounced()
                     }
                 }
             }
@@ -274,7 +283,7 @@ class ZiLinkService : Service() {
                     val h = network.networkHandle
                     val prev = physMap.putIfAbsent(h, "")
                     if (prev == null && ready()) {
-                        notifyNetworkChangedDebounced(System.currentTimeMillis())
+                        notifyNetworkChangedDebounced()
                     }
                 }
 
@@ -294,7 +303,7 @@ class ZiLinkService : Service() {
                     if (physMap.remove(network.networkHandle) != null) {
                         pushPhysicalIpsToNative()
                         if (ready()) {
-                            notifyNetworkChangedDebounced(System.currentTimeMillis())
+                            notifyNetworkChangedDebounced()
                         }
                     }
                 }
@@ -309,7 +318,7 @@ class ZiLinkService : Service() {
                     if (prev != addrs) {
                         pushPhysicalIpsToNative()
                         if (prev != null && ready()) {
-                            notifyNetworkChangedDebounced(System.currentTimeMillis())
+                            notifyNetworkChangedDebounced()
                         }
                     }
                 }
@@ -326,6 +335,7 @@ class ZiLinkService : Service() {
     }
 
     private fun unregisterNetworkObserver() {
+        networkHandler.removeCallbacks(notifyNetwork)
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         netCallback?.let { cb ->
             netCallback = null
@@ -413,40 +423,93 @@ class ZiLinkService : Service() {
                             val body = rec.optString("summary").ifBlank {
                                 if (status == "done") "$bot 已完成任务" else "$bot 执行中断"
                             }
-                            postSimpleNotification(
-                                CH_DELEGATIONS,
-                                "[$bot] $title",
-                                body,
-                                tab = "bot",
+                            val shown = ZiIslandNotifier.show(
+                                this, "", 3, "[$bot] $title", body,
+                                if (status == "done") "已完成" else "已失败", true,
                             )
+                            if (!shown) {
+                                postSimpleNotification(
+                                    CH_DELEGATIONS,
+                                    "[$bot] $title",
+                                    body,
+                                    tab = "bot",
+                                )
+                            }
                         }
                     }
                 }
             }
             "session" -> {
-                if (uiForeground.get()) return
                 val view = obj.optJSONObject("view") ?: return
-                maybeNotifyPendingQuestion(obj.optString("session_id"), view.optJSONObject("pending_question"))
+                if (uiForeground.get()) { clearIsland(); return }
+                handleSessionSignal(obj.optString("session_id"), view)
             }
             "delta" -> {
-                if (uiForeground.get()) return
                 val delta = obj.optJSONObject("delta") ?: return
-                maybeNotifyPendingQuestion(obj.optString("session_id"), delta.optJSONObject("pending_question"))
+                if (uiForeground.get()) { clearIsland(); return }
+                handleSessionSignal(obj.optString("session_id"), delta)
             }
         }
     }
 
-    private fun maybeNotifyPendingQuestion(sessionId: String, pending: JSONObject?) {
-        val q = pending?.optJSONObject("question") ?: return
-        val qText = q.optString("question").orEmpty()
-        if (qText.isNotBlank()) {
-            postSimpleNotification(
-                CH_AGENT,
-                "PC 会话等待你的确认",
-                qText,
-                tab = "sessions",
-                sessionId = sessionId,
-            )
+    private fun clearIsland() {
+        if (islandOwner.isBlank() && islandMode == 0) return
+        islandOwner = ""
+        islandMode = 0
+        islandSignatures.clear()
+        ZiIslandNotifier.cancel(this)
+    }
+
+    /**
+     * 超级岛触发状态机（小米端侧渲染见 ZiIslandNotifier）：
+     * 等待确认 > 任务进行中；任务结束闪一次后下岛；回前台立即清岛；
+     * 纯连接遥测与流式增量永不触发，任务中只按分钟桶节流更新。
+     */
+    private fun handleSessionSignal(sessionId: String, node: JSONObject) {
+        if (sessionId.isBlank()) return
+        val busy = if (node.has("busy")) node.optBoolean("busy") else null
+        val wasBusy = busySessions[sessionId] == true
+        if (busy != null) busySessions[sessionId] = busy
+        val freshTitle = node.optString("task_title").ifBlank { node.optString("session_title") }
+        if (freshTitle.isNotBlank()) islandTitles[sessionId] = freshTitle
+        val title = islandTitles[sessionId] ?: "桌面任务"
+        val elapsed = node.optInt("task_elapsed_secs", 0)
+        val elapsedText = when {
+            elapsed < 60 -> "刚刚开始"
+            elapsed < 3600 -> "已跑 ${elapsed / 60} 分钟"
+            else -> "已跑 ${elapsed / 3600} 小时"
+        }
+        val pending = node.optJSONObject("pending_question")
+        if (pending != null) {
+            val qText = pending.optJSONObject("question")?.optString("question").orEmpty()
+            if (qText.isBlank()) return
+            val sig = "w|" + qText.hashCode()
+            val first = islandOwner != sessionId || islandSignatures[sessionId] != sig
+            islandOwner = sessionId; islandMode = 2; islandSignatures[sessionId] = sig
+            val shown = ZiIslandNotifier.show(this, sessionId, 2, title, qText, "等你确认", first)
+            if (!shown && first) {
+                postSimpleNotification(CH_AGENT, "PC 会话等待你的确认", qText, tab = "sessions", sessionId = sessionId)
+            }
+            return
+        }
+        if (busy == true) {
+            if (islandMode == 2 && islandOwner.isNotBlank() && islandOwner != sessionId) return
+            if (islandMode == 2 && islandOwner == sessionId) { islandMode = 0; islandOwner = "" }
+            val sig = "r|" + elapsed / 60
+            if (islandOwner == sessionId && islandMode == 1 && islandSignatures[sessionId] == sig) return
+            val first = islandOwner != sessionId || islandMode != 1
+            val activity = node.optJSONObject("activity")?.optString("label").orEmpty()
+            islandOwner = sessionId; islandMode = 1; islandSignatures[sessionId] = sig
+            ZiIslandNotifier.show(this, sessionId, 1, title, activity.ifBlank { elapsedText }, "任务中", first)
+            return
+        }
+        if (busy == false && islandOwner == sessionId) {
+            islandOwner = ""; islandMode = 0; islandSignatures.remove(sessionId)
+            if (wasBusy) {
+                ZiIslandNotifier.show(this, sessionId, 3, title, elapsedText, "已完成", true)
+            } else {
+                ZiIslandNotifier.cancel(this)
+            }
         }
     }
 
@@ -568,14 +631,13 @@ class ZiLinkService : Service() {
     /**
      * Android 15+（API 35）dataSync 前台服务运行时配额到期回调：先优雅停服
      * （释放 WakeLock/原生连接并保留配置于 CredentialVault），延迟 1.5s 后尝试重启；
-     * 若系统因后台启动限制拒绝，前台 UI 恢复时经 onAppResumed 再次拉起。
+     * 若系统因后台启动限制拒绝，前台 UI 恢复时由 MainActivity.onResume 再次拉起。
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         try {
-            val savedConfig = lastConfiguredJson ?: CredentialVault.load(this)
             stopSelfCleanly()
             Handler(Looper.getMainLooper()).postDelayed({
-                try { start(this, savedConfig) } catch (_: Throwable) {}
+                if (!serviceAlive.get()) CredentialVault.load(this)?.let { start(this, it) }
             }, 1500L)
         } catch (_: Throwable) {}
         try { super.onTimeout(startId, fgsType) } catch (_: Throwable) {}
@@ -588,6 +650,7 @@ class ZiLinkService : Service() {
         const val CH_REPLIES = "zi_companion_replies"
         const val CH_DELEGATIONS = "zi_task_delegations"
         const val CH_AGENT = "zi_agent_progress"
+        const val CH_ISLAND = "zi_island_task"
         private const val NOTIF_STATUS_ID = 1001
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private val notifSeq = AtomicInteger(2000)
@@ -604,6 +667,7 @@ class ZiLinkService : Service() {
                     NotificationChannel(CH_REPLIES, "个人智能动态回复", NotificationManager.IMPORTANCE_HIGH),
                     NotificationChannel(CH_DELEGATIONS, "后台委派与 Bot 进展", NotificationManager.IMPORTANCE_DEFAULT),
                     NotificationChannel(CH_AGENT, "桌面会话与交互确认", NotificationManager.IMPORTANCE_DEFAULT),
+                    NotificationChannel(CH_ISLAND, "桌面任务灵动岛", NotificationManager.IMPORTANCE_HIGH),
                 ),
             )
         }

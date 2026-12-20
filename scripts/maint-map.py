@@ -14,7 +14,7 @@
   python -X utf8 scripts/maint-map.py graph [--focus M] [--format ascii|mermaid|json|check|sync]
   python -X utf8 scripts/maint-map.py memory <sync|add|log|audit>    # 结构化记忆账本、滚动归档与时间轴
   python -X utf8 scripts/maint-map.py test [core|rust|dart]          # 精简核心测试套件（零面子工程/零假 E2E）
-  python -X utf8 scripts/maint-map.py audit [--strict]               # 全量门禁：预算/文档/记忆/DAG/漂移/6链协议/链接/测试卫生
+  python -X utf8 scripts/maint-map.py audit [--strict]               # 严格模式：DAG/图谱漂移/6链协议与快照/维护文档链接
 """
 from __future__ import annotations
 
@@ -275,11 +275,11 @@ SCOPE_SPECS: dict[str, dict] = {
         ],
     },
     "arch": {
-        "title": "工程架构优化、图谱治理与 240K 预算及代码瘦身",
+        "title": "工程架构优化、图谱治理与生产源码预算及代码瘦身",
         "docs": ["AGENTS.md", "docs/generated/REPO-ATLAS.md", "docs/generated/ARCHITECTURE-MAP.md"],
         "entries": [
             ("Cargo.toml", "Workspace 分层与 Release 配置"),
-            ("scripts/source-budget.py", "240,000 行生产源码统计脚本"),
+            ("scripts/source-budget.py", "生产源码统计与预算上限"),
             ("scripts/repo_atlas.py", "零错误依赖图谱与交互看板生成器"),
         ],
         "pitfalls": [
@@ -1111,14 +1111,19 @@ def cmd_scope(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_protocol_snapshot(contract: dict) -> list[str]:
+    path = ROOT / "docs/generated/PROTOCOL-SURFACE.md"
+    if not path.is_file() or path.read_text(encoding="utf-8") != protocol_contract.render_protocol_surface_md(contract):
+        return ["协议快照缺失或已漂移：docs/generated/PROTOCOL-SURFACE.md"]
+    return []
+
+
 def cmd_graph(args: argparse.Namespace) -> int:
     if args.format == "check":
         issues = repo_atlas.check_atlas_drift()
         contract = protocol_contract.build_contract()
         issues.extend(protocol_contract.audit_contract(contract))
-        path = ROOT / "docs/generated/PROTOCOL-SURFACE.md"
-        if not path.is_file() or path.read_text(encoding="utf-8") != protocol_contract.render_protocol_surface_md(contract):
-            issues.append("协议快照缺失或已漂移：docs/generated/PROTOCOL-SURFACE.md")
+        issues.extend(_check_protocol_snapshot(contract))
         if issues:
             print(*issues, sep="\n")
             print("请核对源码，执行 graph --format sync 后复查差异。")
@@ -1698,7 +1703,20 @@ def cmd_test(args: argparse.Namespace) -> int:
 
 def cmd_audit(args: argparse.Namespace) -> int:
     issues = 0
+    if args.sync:
+        if cmd_graph(argparse.Namespace(format="sync")):
+            return 1
+        args.strict = True
     atlas = repo_atlas.build_atlas()
+    if args.strict:
+        print("\n=== 0. 文档与生成物一致性检查 ===")
+        drift = repo_atlas.check_atlas_drift(atlas)
+        broken = _check_markdown_links()
+        for item in [*drift, *broken]:
+            issues += 1
+            print(f"  [FAIL] {item}")
+        if not drift and not broken:
+            print("  [OK  ] 生成图谱无漂移，维护文档链接完整。")
     budget = atlas["budget"]
     print(f"=== 1. 代码体量参考 ===\n  生产源码: {budget['upper_bound_lines']:,} 行 | 超 {GOD_FILE_THRESHOLD} 行文件: {len(atlas['god_files'])} 个")
 
@@ -1713,6 +1731,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print("\n=== 3. 跨端协议一致性检查 ===")
     contract = protocol_contract.build_contract()
     c_issues = protocol_contract.audit_contract(contract)
+    if args.strict:
+        c_issues.extend(_check_protocol_snapshot(contract))
     sd = contract["session_delta"]
     print(
         f"  Command({len(contract['commands']['variants'])}) | "
@@ -1807,8 +1827,9 @@ def main() -> int:
     p_test.add_argument("--full", action="store_true", help="包含 #[ignore] 的慢速网络/Shell 集成测试")
     p_test.set_defaults(func=cmd_test)
 
-    p_audit = sub.add_parser("audit", help="执行轻量结构审计（DAG 分层 + 6 链协议，不卡预算与文档行数）")
+    p_audit = sub.add_parser("audit", help="执行结构审计（严格模式增加生成物与文档链接检查）")
     p_audit.add_argument("--strict", action="store_true")
+    p_audit.add_argument("--sync", action="store_true", help="刷新生成图谱、模块索引与协议文档，再严格复核（不暂存）")
     p_audit.set_defaults(func=cmd_audit)
 
     args = parser.parse_args()

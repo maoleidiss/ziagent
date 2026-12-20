@@ -48,6 +48,23 @@ fn dep_item<'a>(name: &'a str, args: &'a Value, footprint: &'a Touches) -> Batch
 }
 
 #[test]
+fn parallel_loads_gate_indirect_calls_but_not_file_reads() {
+    let first = json!({"action":"load","name":"verify"});
+    let next = json!({"action":"load","name":"artifact"});
+    let call = json!({"action":"call","name":"verify","arguments":{}});
+    let read = json!({"path":"doc"});
+    let independent = Touches::Reads(Scope::Paths(vec![]));
+    let deps = plan_batch_deps(&[
+        dep_item("tool_search", &first, &independent),
+        dep_item("tool_search", &next, &independent),
+        dep_item("read", &read, &independent),
+        dep_item("tool_search", &call, &independent),
+        dep_item("ptc", &call, &independent),
+    ]);
+    assert_eq!(deps, vec![vec![], vec![], vec![], vec![0, 1], vec![0, 1]]);
+}
+
+#[test]
 fn plan_batch_deps_write_file_then_read_dir_has_edge() {
     let write_args = json!({ "path": "src/a.rs" });
     let read_args = json!({ "path": "src" });

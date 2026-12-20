@@ -17,7 +17,7 @@ import '../theme/design_tokens.g.dart';
 import '../theme/icons.g.dart';
 import '../theme/zi_theme.dart';
 import 'preview_find_bar.dart';
-import 'preview_terminal_model.dart';
+import '../state/preview_terminal_model.dart';
 import 'selectable_area.dart';
 import 'zi_controls.dart';
 

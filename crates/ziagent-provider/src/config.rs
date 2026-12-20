@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_CONTEXT_WINDOW: u32 = 700_000;
+pub const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
+pub const DEFAULT_COMPACTION_SUMMARY_PERCENT: u8 = 95;
+pub const DEFAULT_COMPACTION_KEEP_PERCENT: u8 = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +65,8 @@ pub struct ModelConfig {
     pub reasoning: ReasoningCapability,
     #[serde(default)]
     pub effort: Option<String>,
-    #[serde(default)]
+    // 缺字段才初始化全局偏好；用户清空后必须序列化为 null，重启时仍省略 effort。
+    #[serde(default = "default_global_effort")]
     pub global_effort: Option<String>,
     #[serde(default)]
     pub cache: CacheCapability,
@@ -72,7 +75,7 @@ pub struct ModelConfig {
     /// 已弃用兼容字段：运行期统一由自动压缩调度与紧急自愈处理，忽略主动阈值清理。
     #[serde(default)]
     pub compaction_clear_percent: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_summary_percent")]
     pub compaction_summary_percent: Option<u8>,
     #[serde(default)]
     pub compaction_keep_percent: Option<u8>,
@@ -216,6 +219,15 @@ fn default_context_window() -> Option<u32> {
     Some(DEFAULT_CONTEXT_WINDOW)
 }
 
+fn default_global_effort() -> Option<String> {
+    Some("max".into())
+}
+
+// 旧版允许 101..=120；仅在读取旧配置时收敛，新写入仍严格校验。
+fn read_summary_percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<u8>::deserialize(d)?.map(|p| p.clamp(60, 100)))
+}
+
 fn parse_dotenv(content: &str) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
     for raw in content.lines() {
@@ -269,7 +281,7 @@ fn parse_context_window(raw: &str) -> Result<u32, ConfigError> {
     };
     parsed
         .filter(|&v| v > 0)
-        .ok_or_else(|| ConfigError::Invalid("ZIAGENT_CONTEXT_WINDOW 须为大于零的整数或如 700K".into()))
+        .ok_or_else(|| ConfigError::Invalid("ZIAGENT_CONTEXT_WINDOW 须为大于零的整数或如 400K".into()))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -351,12 +363,12 @@ impl ModelConfig {
             pdf_input: None,
             reasoning: ReasoningCapability::default(),
             effort: None,
-            global_effort: None,
+            global_effort: default_global_effort(),
             cache: CacheCapability::default(),
             auto_compact: None,
             compaction_clear_percent: None,
-            compaction_summary_percent: None,
-            compaction_keep_percent: None,
+            compaction_summary_percent: Some(DEFAULT_COMPACTION_SUMMARY_PERCENT),
+            compaction_keep_percent: Some(DEFAULT_COMPACTION_KEEP_PERCENT),
             compaction_model: None,
             worker_model: None,
             image_model: None,
@@ -538,8 +550,9 @@ impl ModelConfig {
             config.compaction_summary_percent = Some(
                 value
                     .trim()
-                    .parse()
-                    .map_err(|_| ConfigError::Invalid("ZIAGENT_COMPACTION_SUMMARY_PERCENT 须为 60..=120 整数".into()))?,
+                    .parse::<u8>()
+                    .map_err(|_| ConfigError::Invalid("ZIAGENT_COMPACTION_SUMMARY_PERCENT 须为 60..=100 整数".into()))?
+                    .clamp(60, 100),
             );
         }
         if let Some(value) = env_override("ZIAGENT_COMPACTION_KEEP_PERCENT", &dotenv) {
@@ -573,15 +586,21 @@ impl ModelConfig {
         Ok(config)
     }
 
+    pub fn compaction_thresholds(&self) -> (u8, u8) {
+        (
+            self.compaction_summary_percent.unwrap_or(DEFAULT_COMPACTION_SUMMARY_PERCENT),
+            self.compaction_keep_percent.unwrap_or(DEFAULT_COMPACTION_KEEP_PERCENT),
+        )
+    }
+
     pub fn validate_global_policy(&self) -> Result<(), ConfigError> {
         if self.context_window == Some(0) {
             return Err(ConfigError::Invalid("默认上下文窗口须大于零".into()));
         }
-        let summary = self.compaction_summary_percent.unwrap_or(90);
-        let keep = self.compaction_keep_percent.unwrap_or(5);
-        if !(60..=120).contains(&summary) || !(1..=40).contains(&keep) {
+        let (summary, keep) = self.compaction_thresholds();
+        if !(60..=100).contains(&summary) || !(1..=40).contains(&keep) {
             return Err(ConfigError::Invalid(
-                "压缩阈值无效：需满足 60<=summary<=120 且 1<=keep<=40".into(),
+                "压缩阈值无效：需满足 60<=summary<=100 且 1<=keep<=40".into(),
             ));
         }
         Ok(())
@@ -643,13 +662,6 @@ impl ModelConfig {
         }
         if let Some(ref pricing) = self.pricing {
             pricing.validate()?;
-        }
-        let summary = self.compaction_summary_percent.unwrap_or(90);
-        let keep = self.compaction_keep_percent.unwrap_or(5);
-        if !(60..=120).contains(&summary) || !(1..=40).contains(&keep) {
-            return Err(ConfigError::Invalid(
-                "压缩阈值无效：需满足 60<=summary<=120 且 1<=keep<=40".into(),
-            ));
         }
         Ok(())
     }
@@ -915,3 +927,7 @@ fn mask_api_key(raw: &str) -> String {
     let suffix: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{prefix}•••{suffix}")
 }
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod policy_tests;

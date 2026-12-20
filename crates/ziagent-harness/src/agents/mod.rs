@@ -353,7 +353,7 @@ impl AgentArgs {
             return Err("context_limit/max_output_tokens must be positive integers or omitted".into());
         }
         if a.action != AgentAction::Wait && (a.agent_ids.is_some() || a.wait_all.is_some()) {
-            return Err("agent_ids/wait_all are only valid for action=wait".into());
+            return Err("agent_ids/wait_all are only valid for action=wait; status takes one agent_id or none. Spawn without wait fields, then wait on spawned IDs".into());
         }
         if a.action != AgentAction::TaskUpdate && a.expected_revision.is_some() {
             return Err("expected_revision is only valid for action=task_update".into());
@@ -590,6 +590,15 @@ fn permitted(rt: &Runtime, caller: Entity, target: Entity) -> bool {
 }
 
 pub(crate) fn view(rt: &Runtime, entity: Entity) -> Value {
+    project_view(rt, entity, true)
+}
+
+// Tool receipts never render chat history. Preserve full projection for UI/status.
+fn receipt_view(rt: &Runtime, entity: Entity) -> Value {
+    project_view(rt, entity, false)
+}
+
+fn project_view(rt: &Runtime, entity: Entity, detail: bool) -> Value {
     let task = rt.store.get::<AgentTask>(entity);
     let busy = rt.turns.contains_key(&entity);
     let turns = rt
@@ -636,7 +645,7 @@ pub(crate) fn view(rt: &Runtime, entity: Entity) -> Value {
     let mut phase = if busy { "queued" } else { "idle" };
     if let Some(turn) = rt.turns.get(&entity) {
         partial_text = turn.partial.text.clone();
-        if !turn.partial.reasoning.is_empty() {
+        if detail && !turn.partial.reasoning.is_empty() {
             partial_reasoning_summary = turn.partial.reasoning.chars().take(4000).collect();
         }
         for call in turn.active_calls() {
@@ -659,6 +668,7 @@ pub(crate) fn view(rt: &Runtime, entity: Entity) -> Value {
     let items: Vec<crate::live::DisplayItem> = rt
         .store
         .get::<Conversation>(entity)
+        .filter(|_| detail)
         .map(|conv| crate::live::project_tail_items(conv, 24))
         .unwrap_or_default();
     let elapsed_secs = rt

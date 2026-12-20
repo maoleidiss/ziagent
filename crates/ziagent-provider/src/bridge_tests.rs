@@ -323,10 +323,11 @@ async fn interrupted_stream_salvages_completed_work_and_drops_partial_tool_fragm
         r.chat_history = vec![Arc::new(Message::user("hi"))];
         r
     };
-    // 完整结算的工具调用 + 中途断掉、未完成的第二工具片段。
+    // 完整调用的 done 被网关重复转发，第二个调用只发了半截；只应结算一次。
     let sse = concat!(
         "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"bash\"}}\n\n",
         "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}\n\n",
+        "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}}\n\n",
         "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}}\n\n",
         "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"read\"}}\n\n",
         "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\\\"path\\\":\\\"half\"}\n\n",
@@ -432,13 +433,23 @@ async fn interrupted_after_data_reports_stream_interrupted_for_fast_retry() {
     cfg.model = "deepseek-v4.1-flash".into();
     cfg.protocol = Protocol::OpenaiResponses;
     cfg.env_api_key = Some("k".into());
-    let h = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    let h = ProviderHandler::new(cfg.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut req = CompletionRequest::new("hi");
     req.chat_history = vec![Arc::new(Message::user("hi"))];
     let (tx, _rx) = async_channel::unbounded();
     let err = h.stream(&req, &tx, &json!({"id":"trunc2"})).await.unwrap_err();
     assert!(err.is_retryable());
     assert_eq!(err.code.as_deref(), Some(ErrorReport::STREAM_INTERRUPTED_CODE));
+
+    cfg.base_url = serve_truncated(concat!(
+        "event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"output_index\":0,\"delta\":\"thinking\"}\n\n",
+        "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Try again in 9s\"}\n\n",
+    )).await;
+    let h = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    let err = h.stream(&req, &tx, &json!({})).await.unwrap_err();
+    assert!(err.is_retryable());
+    assert_eq!(err.code.as_deref(), Some("rate_limit_exceeded"));
+    assert_eq!(err.retry_after(std::time::SystemTime::now()), Some(Duration::from_secs(9)));
 }
 
 #[test]
@@ -622,6 +633,71 @@ async fn unsupported_prompt_cache_key_retries_once_without_losing_effort_or_sess
         handler.stream(&req, &tx, &json!({})).await.unwrap();
     }
     server.await.unwrap();
+}
+
+#[test]
+fn final_calls_deduplicate_only_identical_replays_and_reject_conflicting_ids() {
+    let call = |id: &str, value: u32| sdk::ToolCall {
+        call_id: id.into(),
+        fn_name: "write".into(),
+        fn_arguments: json!({"value": value}),
+        thought_signatures: None,
+    };
+    let choice = from_content(MessageContent::from_tool_calls(vec![
+        call("a", 1), call("b", 1), call("a", 1),
+    ])).unwrap();
+    let ids: Vec<_> = choice.iter().filter_map(AssistantContent::as_tool_call)
+        .map(|call| call.id.wire().to_string()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    let err = from_content(MessageContent::from_tool_calls(vec![call("a", 1), call("a", 2)]))
+        .unwrap_err();
+    assert!(!err.is_retryable());
+}
+
+#[tokio::test]
+async fn gateway_timeout_preserves_retry_headers_without_claiming_offline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = ModelConfig::empty_unconfigured(None);
+    cfg.base_url = format!("http://{}", listener.local_addr().unwrap());
+    cfg.model = "gpt-6.3-astra".into();
+    cfg.protocol = Protocol::OpenaiChat;
+    cfg.env_api_key = Some("k".into());
+    let handler = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_post(&mut sock).await;
+        sock.write_all(b"HTTP/1.1 504 Gateway Timeout\r\nRetry-After: 7\r\nConnection: close\r\n\r\nupstream connection reset").await.unwrap();
+        sock.shutdown().await.unwrap();
+    });
+    let mut req = CompletionRequest::new("hi");
+    req.chat_history = vec![Arc::new(Message::user("hi"))];
+    let (tx, _rx) = async_channel::unbounded();
+    let err = handler.stream(&req, &tx, &json!({})).await.unwrap_err();
+    assert_eq!(err.http_status, Some(504));
+    assert!(err.is_retryable() && !err.is_network_offline());
+    assert_eq!(err.retry_after(std::time::SystemTime::now()), Some(Duration::from_secs(7)));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn prefix_drift_starts_a_fresh_cache_collapse_lineage() {
+    let mut cfg = ModelConfig::empty_unconfigured(None);
+    cfg.base_url = "http://127.0.0.1:1".into();
+    cfg.model = "gpt-6.3-astra".into();
+    cfg.protocol = Protocol::OpenaiChat;
+    cfg.env_api_key = Some("test-key".into());
+    let handler = ProviderHandler::new(cfg, tokio::runtime::Handle::current()).unwrap();
+    handler.prefix_hashes.lock().unwrap().insert(
+        "session".into(),
+        ("old-prefix".into(), false, 2),
+    );
+
+    assert!(!handler.track_prefix_drift("session", "new-prefix", &json!({})));
+    assert_eq!(handler.prefix_hashes.lock().unwrap()["session"].2, 0);
+    assert_eq!(handler.record_prefix_usage("session", "old-prefix", 100_000, 5_504), None);
+    assert!(!handler.track_prefix_drift("session", "new-prefix", &json!({})));
+    assert_eq!(handler.record_prefix_usage("session", "new-prefix", 100_000, 5_504), Some(1));
+    assert!(handler.track_prefix_drift("session", "new-prefix", &json!({})));
 }
 
 #[test]

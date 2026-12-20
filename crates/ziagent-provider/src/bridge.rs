@@ -798,7 +798,14 @@ impl ProviderHandler {
             guard.clear();
         }
         let mut prior_hit = false;
-        let streak = guard.get(cache_key).map(|e| e.2).unwrap_or(0);
+        // A new serialized prefix starts a new cache lineage. Carrying the old
+        // low-hit streak across it can emit a false collapse after only two
+        // requests on the new prefix.
+        let streak = guard
+            .get(cache_key)
+            .filter(|entry| entry.0 == prefix_hash)
+            .map(|entry| entry.2)
+            .unwrap_or(0);
         if let Some((prev, hit, _)) = guard.insert(cache_key.to_owned(), (prefix_hash.to_owned(), false, streak)) {
             if prev != prefix_hash {
                 tracing::warn!(
@@ -824,6 +831,26 @@ impl ProviderHandler {
             }
         }
         prior_hit
+    }
+
+    fn record_prefix_usage(
+        &self,
+        cache_key: &str,
+        prefix_hash: &str,
+        input_tokens: u64,
+        cached_tokens: u64,
+    ) -> Option<u8> {
+        let mut prefixes = self
+            .prefix_hashes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 并发旧请求可能在前缀漂移后才结束，不得污染新前缀的命中标记、计数或诊断。
+        let entry = prefixes
+            .get_mut(cache_key)
+            .filter(|entry| entry.0 == prefix_hash)?;
+        entry.1 |= cached_tokens > 0;
+        entry.2 = cache_collapse_streak(entry.2, input_tokens, cached_tokens);
+        Some(entry.2)
     }
 
     async fn stream(
@@ -1026,9 +1053,8 @@ impl ProviderHandler {
                             break;
                         }
                         let mut report = sdk_error(e);
-                        if first_data {
-                            // 已产出数据后才断：请求本身有效，是长流被中间层掉断。覆盖为专用 code，
-                            // 即使底层文案带“unexpected eof”类关键词也不得当成断网挂起，而是换连接秒级重试。
+                        // 保留 SSE 内显式限流等服务端错误码；只给实际断流走快速重连。
+                        if first_data && report.provider_response.is_none() && report.is_retryable() {
                             report = report.with_code(ErrorReport::STREAM_INTERRUPTED_CODE);
                         }
                         return Err(report);
@@ -1304,22 +1330,13 @@ impl ProviderHandler {
                         .filter(|b| b.as_tool_call().is_some())
                         .count();
                     let finish_label = format!("{:?}", response.finish_reason());
-                    if let Some(cache_key) = tracked_key {
-                        let input_tokens = usage.input_tokens.unwrap_or(0);
-                        let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
-                        let streak = self
-                            .prefix_hashes
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get_mut(cache_key)
-                            .map(|entry| {
-                                if cached_tokens > 0 {
-                                    entry.1 = true;
-                                }
-                                entry.2 = cache_collapse_streak(entry.2, input_tokens, cached_tokens);
-                                entry.2
-                            })
-                            .unwrap_or(0);
+                    let input_tokens = usage.input_tokens.unwrap_or(0);
+                    let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
+                    if let Some(cache_key) = tracked_key
+                        && let Some(streak) = self.record_prefix_usage(
+                            cache_key, &prefix_hash, input_tokens, cached_tokens,
+                        )
+                    {
                         if prior_hit && streak == 3 {
                             tracing::warn!(
                                 cache_key,
@@ -1542,9 +1559,7 @@ fn response_error_report(
         .with_headers(Some(headers))
         .with_provider_request_id(request_id);
     let mut report = ErrorReport::from(&ziagent_core::ProviderError::ProviderResponse(Box::new(response)));
-    if matches!(status.as_u16(), 502..=504) && ziagent_core::error::text_looks_offline(display_message) {
-        report = report.with_network_offline();
-    }
+    // 已收到网关 HTTP 响应，Gateway Timeout 等文案并不表示本机离线。
     report.message = format!("模型请求失败：{display_message}");
     report
 }
@@ -1766,11 +1781,23 @@ fn usage(reported: Option<&sdk::Usage>) -> Usage {
 }
 
 fn from_content(content: MessageContent) -> Result<Vec<AssistantContent>, ErrorReport> {
+    let mut calls = std::collections::HashMap::new();
     content
-        .into_iter()
-        .map(|part| {
+        .iter()
+        .try_fold(Vec::with_capacity(content.len()), |mut choice, part| {
+            // 终态独立于 ToolCallComplete 汇总。网关重复帧只结算一次，同 ID 冲突则不执行。
+            if let ContentPart::ToolCall(call) = part
+                && let Some(prev) = calls.insert(&call.call_id, call)
+            {
+                if prev.fn_name != call.fn_name || prev.fn_arguments != call.fn_arguments
+                    || prev.thought_signatures != call.thought_signatures
+                {
+                    return Err(invalid("模型返回同一 ID 的冲突工具调用，未执行"));
+                }
+                return Ok(choice);
+            }
             let native = json!({"ziagent_sdk_part": part});
-            Ok(match &part {
+            choice.push(match part {
                 ContentPart::Text(text) => AssistantContent::text(text.clone()).with_native(native),
                 ContentPart::ReasoningContent(text) => {
                     AssistantContent::reasoning(text.clone()).with_native(native)
@@ -1812,9 +1839,9 @@ fn from_content(content: MessageContent) -> Result<Vec<AssistantContent>, ErrorR
                     .with_native(native)
                 }
                 _ => return Err(invalid("此批暂不支持模型返回的多媒体内容")),
-            })
+            });
+            Ok(choice)
         })
-        .collect()
 }
 
 #[cfg(test)]

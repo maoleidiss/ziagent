@@ -81,7 +81,7 @@ class _ZiContextBreakdownPanelState extends State<ZiContextBreakdownPanel> {
     final activeSpec = ziResolveCatalogEntry(widget.catalog, s?.modelReference ?? widget.effectiveModel);
     final limit = (s?.contextLimit ?? 0) > 0 ? s!.contextLimit! : (activeSpec?.contextWindow ?? 0);
     final pct = limit > 0 ? ((used / limit) * 100).clamp(0.0, 100.0) : 0.0;
-    final summaryPct = (s?.compactionSummaryPercent ?? 90).clamp(60, 120);
+    final summaryPct = (s?.compactionSummaryPercent ?? 95).clamp(60, 100);
     final bd = s?.contextBreakdown;
     final sysTok = bd?.system ?? 0;
     final memTok = bd?.memory ?? 0;

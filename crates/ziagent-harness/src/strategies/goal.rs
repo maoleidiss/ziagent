@@ -271,10 +271,7 @@ pub fn begin_task(rt: &mut Runtime, agent: Entity) {
 /// effort=ultra 时的动态说明区段（dynamic overlay，不进 Tier-0 常驻前缀）。
 /// 线缆档位已由 provider 闸门收敛到模型已声明最高档；是否派子代理仍由模型按任务形状动态决定，不强制。
 pub(crate) fn effort_ultra_overlay_text() -> String {
-    format!(
-        "Ultra effort selected by the user (the wire effort is clamped to the highest level this model declares). Reorganize your reasoning budget for this task: decide by shape before spawning - bulk/enumerable work goes in one `ptc` batch script, small/sequential/dense-context work is done by searching and working directly on the root, and only truly independent subtasks are delegated via `agent` batch_tasks for parallel exploration and verification; then synthesize and close out on the root. Reserve the deepest reasoning for integration decisions and hard trade-offs. {}",
-        crate::prompts::DELEGATION_DOCTRINE
-    )
+    "Ultra effort: reserve deep reasoning for trade-offs and integration. Follow the root delegation rules; decide by shape, not quota (batch_tasks, disjoint write_scope).".into()
 }
 
 pub(crate) fn refresh_effort_overlay(rt: &mut Runtime, agent: Entity) {
@@ -387,7 +384,7 @@ pub(super) fn overlay_text(s: &StrategyState, plan: Option<&crate::plan::PlanSes
         }
     }
     if s.swarm {
-        lines.push(format!("Swarm mode available (dynamic, not mandatory): decide by shape before spawning - (1) enumerable/bulk work: one `ptc` batch script first, or native parallel calls; (2) small, sequential, single-file, or dense-context work: search and complete it yourself on the root; (3) only when subtasks are truly independent (parallel exploration/writing, context isolation, or overflow risk): spawn via `agent` batch_tasks (up to {} active subagents, disjoint write_scope for parallel writers) and synthesize results on the root. Coordinate peers via board_post/board_search and task_update linked by task_id or artifact_ref. {}", s.max_agents, crate::prompts::DELEGATION_DOCTRINE));
+        lines.push(format!("Swarm mode available: up to {} active workers. Follow root rules: decide by shape (ptc sweeps, independent batch_tasks, disjoint write_scope, reuse a matching persistent Bot). Coordinate via board_post/board_search and task_update with task_id or artifact_ref.", s.max_agents));
     }
     if let Some(g) = s.goal.as_ref().filter(|g| goal_active(g)) {
         lines.push(format!("Goal {}. Only real tool outcomes/artifacts prove completion. {}", g.id, json!({

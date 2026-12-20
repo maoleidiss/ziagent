@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ziagent_ui_core/ziagent_ui_core.dart'
     show ZiImageMediaCodec, ziClassifyFileAttachment, ziDecodeTextBytes, ziMarkdownCacheStats, ziTrimMarkdownCache;
 
-import '../widgets/preview_terminal_model.dart';
+import 'preview_terminal_model.dart';
 
 import '../l10n/strings.g.dart';
 import '../platform/window_bridge.dart';
@@ -18,6 +18,7 @@ import '../protocol/ipc_client.dart';
 import '../protocol/wsl_backend_installer.dart';
 import '../protocol/models.dart';
 import '../services/desktop_logger.dart';
+import '../services/window_settings.dart';
 import '../theme/zi_theme.dart';
 
 part 'workbench_state_models.dart';
@@ -31,6 +32,7 @@ final workbenchProvider =
     NotifierProvider<WorkbenchNotifier, WorkbenchState>(WorkbenchNotifier.new);
 
 class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdmin, _WorkbenchSplitPanes, _WorkbenchOps, _WorkbenchRecovery, _WorkbenchCommands {
+  bool _guideChecked = false;
   static final RegExp _uuidNameRe = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
     caseSensitive: false,
@@ -344,68 +346,101 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     return File('${overrideFile.path}.explicit');
   }
 
-  static bool _hasExplicitDefaultMarker(File overrideFile) {
-    try {
-      return File('${overrideFile.path}.explicit').existsSync();
-    } catch (_) {
-      return false;
+  // Mirrors windows_workspace_root in daemon_catalog.rs. Installer upgrades swap
+  // the current[-instance] slot; build trees and TEMP can disappear at any time.
+  static Directory windowsWorkspaceRoot(Directory dir, Directory temp, Directory ziHome) {
+    final sep = Platform.pathSeparator;
+    final path = dir.path.toLowerCase().replaceAll('/', sep);
+    final tmp = temp.path.toLowerCase().replaceAll('/', sep);
+    final leaf = ziPathLeaf(path);
+    var root = dir;
+    if (!File('${dir.path}$sep.ziagent-setup.json').existsSync()) {
+      if ((leaf == 'current' || leaf.startsWith('current-') || leaf == 'pending') && ziPathLeaf(dir.parent.path).toLowerCase() == 'desktop') {
+        root = dir.parent;
+      } else if (path == tmp || path.startsWith('$tmp$sep') || path.contains('${sep}target$sep') || path.contains('${sep}build${sep}windows$sep')) {
+        root = Directory('${ziHome.path}${sep}desktop');
+      }
     }
+    return Directory('${root.path}${sep}Workspaces');
   }
 
-  static void _deleteFileQuietly(File file) {
-    try {
-      if (file.existsSync()) file.deleteSync();
-    } catch (_) {}
-  }
+  static final String _dailyWorkspaceRoot = Platform.isWindows
+      ? windowsWorkspaceRoot(File(Platform.resolvedExecutable).parent, Directory.systemTemp,
+          DesktopLogger.resolveZiHomeDir() ?? File(Platform.resolvedExecutable).parent).path
+      : '${Platform.environment['HOME'] ?? Directory.current.path}/ziagent';
 
-  static ({String path, bool custom}) resolveDefaultLocalWorkspace({
-    bool create = true,
-    String? backendId,
-    String? remoteHome,
-  }) {
-    final id = DesktopLogger.sanitizeBackendKey(backendId ?? DesktopLogger.activeBackendId);
-    if (id.startsWith('wsl:')) {
-      final overrideFile = _defaultWorkspaceOverrideFile(id);
-      try {
-        if (overrideFile != null && overrideFile.existsSync()) {
-          final raw = overrideFile.readAsStringSync().trim();
-          if (raw.isNotEmpty && ZiBackendPath.isPosixAbs(raw)) {
-            if (_hasExplicitDefaultMarker(overrideFile)) {
-              return (path: raw, custom: true);
-            }
-            // 无显式标记的存量 override 是项目切换污染：清除并回落每日默认目录。
-            _deleteFileQuietly(overrideFile);
-          }
-        }
-      } catch (_) {}
+  static ({String path, bool custom}) _workspacePreference(String id, String raw, String? remoteHome) {
+    final value = raw.trim();
+    final wsl = id.startsWith('wsl:');
+    if (wsl || !Platform.isWindows ? ZiBackendPath.isPosixAbs(value) : ZiBackendPath.isWindowsAbs(value)) {
+      return (path: value, custom: true);
+    }
+    if (wsl) {
       final h = (remoteHome ?? '').trim().replaceAll(RegExp(r'/+$'), '');
       return (path: h.isNotEmpty ? '$h/ziagent/${_localDateYmd()}' : '', custom: false);
     }
-    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (home == null || home.isEmpty) return (path: Directory.current.path, custom: false);
-    final overrideFile = _defaultWorkspaceOverrideFile('local');
+    return (path: '$_dailyWorkspaceRoot${Platform.pathSeparator}${_localDateYmd()}', custom: false);
+  }
+
+  // Bootstrap seed only. No probing/creating a potentially remote custom path on
+  // the UI isolate. Older explicit preferences may not have a .explicit marker.
+  static ({String path, bool custom}) resolveDefaultLocalWorkspace({String? backendId, String? remoteHome}) {
+    final id = DesktopLogger.sanitizeBackendKey(backendId ?? DesktopLogger.activeBackendId);
+    var raw = '';
     try {
-      if (overrideFile != null && overrideFile.existsSync()) {
-        final raw = overrideFile.readAsStringSync().trim();
-        if (raw.isNotEmpty && _hasExplicitDefaultMarker(overrideFile)) {
-          if (create) Directory(raw).createSync(recursive: true);
-          return (path: raw, custom: true);
-        }
-        // 无显式标记的存量 override 是项目切换污染：清除并回落每日默认目录。
-        if (raw.isNotEmpty) _deleteFileQuietly(overrideFile);
-      }
-    } catch (_) {}
-    final daily = '$home${Platform.pathSeparator}ziagent${Platform.pathSeparator}${_localDateYmd()}';
-    if (create) {
-      try {
-        Directory(daily).createSync(recursive: true);
-      } catch (_) {}
+      raw = _defaultWorkspaceOverrideFile(id)?.readAsStringSync() ?? '';
+    } on FileSystemException catch (_) {}
+    return _workspacePreference(id, raw, remoteHome);
+  }
+
+  int _workspaceRead = 0;
+  StreamSubscription<FileSystemEvent>? _workspaceWatch;
+  Timer? _workspaceDebounce;
+
+  Future<String> _refreshDefaultWorkspace(ZiIpcClient c) async {
+    final generation = ++_workspaceRead;
+    final file = _defaultWorkspaceOverrideFile(c.backendId);
+    var raw = '';
+    try {
+      if (file != null) raw = await file.readAsString();
+    } on PathNotFoundException {
+      // Reset or first run.
+    } on FileSystemException catch (e) {
+      DesktopLogger.warn('workspace', 'Cannot read workspace preference: $e');
+      return ref.mounted ? state.defaultWorkspace : '';
     }
-    return (path: daily, custom: false);
+    if (!ref.mounted || !identical(c, _client)) return '';
+    if (generation != _workspaceRead) return state.defaultWorkspace;
+    final next = _workspacePreference(c.backendId, raw, c.isWslBackend ? c.remoteHome : null);
+    if (state.defaultWorkspace != next.path || state.hasCustomWorkspace != next.custom) {
+      state = state.copyWith(defaultWorkspace: next.path, hasCustomWorkspace: next.custom,
+          recentWorkspaces: _mergeRecentWorkspaces(state.recentWorkspaces, next.path));
+    }
+    return next.path;
+  }
+
+  Future<void> _watchWorkspace(ZiIpcClient c) async {
+    final file = _defaultWorkspaceOverrideFile(c.backendId);
+    if (file == null) return;
+    try {
+      await file.parent.create(recursive: true);
+      if (!ref.mounted || !identical(_client, c)) return;
+      _workspaceWatch = file.parent.watch().listen((e) {
+        if (e.path != file.path && !(e is FileSystemMoveEvent && e.destination == file.path)) return;
+        _workspaceDebounce?.cancel();
+        _workspaceDebounce = Timer(const Duration(milliseconds: 35), () => _refreshDefaultWorkspace(c));
+      }, onError: (Object e) => DesktopLogger.warn('workspace', 'Workspace watch failed: $e'));
+    } on FileSystemException catch (e) {
+      DesktopLogger.warn('workspace', 'Workspace watch unavailable: $e');
+    }
+    if (ref.mounted && identical(_client, c)) await _refreshDefaultWorkspace(c);
   }
 
   @override
   void _cancelStreams() {
+    _workspaceRead++;
+    _workspaceDebounce?.cancel();
+    unawaited(_workspaceWatch?.cancel()); _workspaceWatch = null;
     unawaited(_patchSub?.cancel()); _patchSub = null;
     unawaited(_catSub?.cancel()); _catSub = null;
     unawaited(_modelCatSub?.cancel()); _modelCatSub = null;
@@ -424,13 +459,14 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     _visSub = ZiWindowBridge.onVisibilityChanged.listen(_onWindowVisibilityChanged);
     _focusSyncSub = ZiWindowBridge.onFocusChanged.listen((focused) {
       if (!focused) {
-        _flushAllPersistenceSync(syncDrafts: false);
-      } else if (state.activeSessionId != null) {
-        unawaited(_restoreDraftIntoState(state.activeSessionId!, refreshFromDisk: true));
+        _flushOnBlur();
+      } else {
+        final client = _client;
+        if (client != null) unawaited(_refreshDefaultWorkspace(client));
+        if (state.activeSessionId != null) unawaited(_restoreDraftIntoState(state.activeSessionId!, refreshFromDisk: true));
       }
     });
     ref.listen<bool>(themePrefsProvider.select((p) => p.preventSleep), (_, next) => syncPreventSleep(next));
-    ref.listen<bool>(themePrefsProvider.select((p) => p.autoStart), (_, next) => unawaited(ZiWindowBridge.setAutoStart(next)));
     ref.listen<String>(themePrefsProvider.select((p) => p.autoArchiveDays), (_, _) => unawaited(_sweepAutoArchive()));
     ref.onDispose(() {
       if (ZiWindowBridge.beforeSecondaryClose == disconnectForWindowClose) ZiWindowBridge.beforeSecondaryClose = null;
@@ -465,11 +501,12 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
         unawaited(_restoreDraftIntoState(sid, name: seed.sessionNames[sid], workspace: seed.sessionWorkspaces[sid]));
       }
     });
-    final initWs = resolveDefaultLocalWorkspace(create: !savedBackend.startsWith('wsl:'), backendId: savedBackend);
+    final initWs = resolveDefaultLocalWorkspace(backendId: savedBackend);
     return WorkbenchState(
       connecting: true,
       activeBackendId: savedBackend,
       workspace: initWs.path,
+      defaultWorkspace: initWs.path,
       hasCustomWorkspace: initWs.custom,
       recentWorkspaces: initWs.path.isNotEmpty ? [initWs.path] : const [],
       openTabs: seed.openTabs,
@@ -508,7 +545,7 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
 
   void _onWindowVisibilityChanged(bool visible) {
     if (!visible) {
-      _flushAllPersistenceSync(syncDrafts: false);
+      _flushOnBlur();
       unawaited(cancelPendingPairingIfAny());
     }
   }
@@ -602,6 +639,7 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
         unawaited(ZiWindowBridge.trackDaemonPid(client.daemonPid));
       }
       _cancelStreams();
+      unawaited(_watchWorkspace(client));
       _patchSub = client.patches.listen(_onPatch, onError: (Object e, StackTrace st) => DesktopLogger.error('ipc', 'Patch stream error', e, st));
       _catSub = client.catalogUpdates.listen(_onCatalog, onError: (Object e, StackTrace st) => DesktopLogger.error('ipc', 'Catalog stream error', e, st));
       _modelCatSub = client.modelCatalogUpdates.listen(_onModelCatalogChanged, onError: (Object e, StackTrace st) => DesktopLogger.error('ipc', 'Model catalog stream error', e, st));
@@ -616,8 +654,8 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
       final cat = client.initialCatalog ?? await client.listSessions();
       DesktopLogger.info('boot', 'Connected (${client.transportName}/${client.backendId}) open=${cat.open.length} saved=${cat.saved.length}');
       var resolvedWs = client.isWslBackend
-          ? resolveDefaultLocalWorkspace(create: false, backendId: client.backendId, remoteHome: client.remoteHome)
-          : resolveDefaultLocalWorkspace(create: true, backendId: 'local');
+          ? resolveDefaultLocalWorkspace(backendId: client.backendId, remoteHome: client.remoteHome)
+          : resolveDefaultLocalWorkspace(backendId: 'local');
       var activeCat = cat;
       if (client.isWslBackend) {
         // 与本机一致：显式自定义才推回服务端；默认（每日目录）则把服务端被项目切换
@@ -693,7 +731,14 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
       unawaited(refreshGroups());
       if (!isSecondary) {
         unawaited(refreshBotSettings());
-        unawaited(refreshModelAdmin());
+        final offerGuide = !_guideChecked && state.canOfferModelGuide(seen: _modelGuideSeen, targeted: launch.hasExplicitTarget);
+        _guideChecked = true;
+        final initialTab = state.activeSessionId;
+        unawaited(refreshModelAdmin(onEmpty: !offerGuide ? null : () {
+          if (state.activeSessionId != initialTab || !state.canOfferModelGuide(seen: _modelGuideSeen, targeted: false)) return;
+          state = state.copyWith(settingsOpen: true, settingsSection: 'models', sidebarVisible: true, modelGuide: true);
+          _rememberModelGuide();
+        }));
         unawaited(refreshArchivedSessions());
         unawaited(refreshConnectionOverview());
       }
@@ -798,13 +843,14 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     _hiddenTabSince.clear();
     _wakingHibernatedSids.clear();
 
-    final initWs = resolveDefaultLocalWorkspace(create: !targetId.startsWith('wsl:'), backendId: targetId);
+    final initWs = resolveDefaultLocalWorkspace(backendId: targetId);
     state = WorkbenchState(
       connecting: true,
       switchingBackend: true,
       activeBackendId: targetId,
       availableBackends: state.availableBackends,
       workspace: initWs.path,
+      defaultWorkspace: initWs.path,
       hasCustomWorkspace: initWs.custom,
       recentWorkspaces: initWs.path.isNotEmpty ? [initWs.path] : const [],
       sidebarVisible: ui.sidebarVisible ?? state.sidebarVisible,
@@ -1062,9 +1108,9 @@ class WorkbenchNotifier extends Notifier<WorkbenchState> with _WorkbenchModelAdm
     );
     final rawLocalDir = ZiWindowBridge.launchConfig.localDir ?? Platform.environment['ZIAGENT_LOCAL_DIR'];
     final localDir = (rawLocalDir != null && rawLocalDir.trim().isNotEmpty) ? rawLocalDir.trim() : null;
+    // The UI seed is not an explicit workspace. Let the daemon read the saved
+    // preference or create today's directory, which may not exist on first boot.
     final daemonArgs = <String>[
-      '--workspace',
-      state.workspace,
       if (inst != null) ...['--instance', inst],
       if (localDir != null) ...['--local-dir', localDir],
     ];

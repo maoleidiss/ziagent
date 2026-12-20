@@ -89,7 +89,8 @@ pub fn clear_http_client_pool() {
 
 pub use catalog::{DetectProtocolsOutcome, ProbeEndpointOutcome, ProtocolProbeDetail};
 pub use config::{
-    CacheCapability, ConfigError, DEFAULT_CONTEXT_WINDOW, ModelConfig, ModelEntry,
+    CacheCapability, ConfigError, DEFAULT_COMPACTION_KEEP_PERCENT, DEFAULT_COMPACTION_SUMMARY_PERCENT,
+    DEFAULT_CONTEXT_WINDOW, ModelConfig, ModelEntry,
     PricingConfig, Protocol, ProviderConfig, default_config_path, provider_secrets_path,
     validate_http_url,
 };

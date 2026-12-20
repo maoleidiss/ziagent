@@ -1624,9 +1624,8 @@ class _ZiComposerStatusRowState extends ConsumerState<ZiComposerStatusRow> {
     final picked = await ziPickBackendDirectory(context, ref, initialDirectory: currentDir, palette: p, prefs: widget.prefs);
     if (!mounted || picked == null || picked.trim().isEmpty) return;
     final dir = picked.trim();
-    await ref.read(workbenchProvider.notifier).setDefaultWorkspace(dir);
-    if (!mounted) return;
-    ref.read(workbenchProvider.notifier).showToast(ZiStrings.tr(widget.prefs.language, 'telemetry.workdirPicked', {'dir': dir}));
+    await ref.read(workbenchProvider.notifier).newSession(workspaceOverride: dir);
+
   }
 
   /// 首页（新对话）专用：输入栏正下方居中呈现工作目录，点击选择新对话的开启目录。

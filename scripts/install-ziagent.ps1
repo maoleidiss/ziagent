@@ -75,23 +75,24 @@ if ($configurationSource) {
 $desktopRoot = Join-Path $projectRoot 'apps/desktop'
 $flutterProfile = if ($Development) { 'Debug' } else { 'Release' }
 if (-not $SkipDesktopBuild) {
+    # CargoKit builds native Flutter plugins in a separate cargo process. Remap those
+    # paths too, not just the daemon. Encoded arguments preserve spaces in paths.
+    $savedEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+    $flags = @()
+    if ($savedEncoded) { $flags += $savedEncoded }
+    elseif ($env:RUSTFLAGS) { $flags += $env:RUSTFLAGS.Trim() -split '\s+' }
+    if ($env:USERPROFILE) { $flags += "--remap-path-prefix=$($env:USERPROFILE)=<home>" }
+    if ($env:CARGO_HOME) { $flags += "--remap-path-prefix=$($env:CARGO_HOME)=<cargo>" }
+    $flags += "--remap-path-prefix=$projectRoot=<workspace>"
     if (-not $DesktopOnly) {
         $daemonArgs = @('build', '--locked', '-p', 'ziagent-server', '--bin', 'ziagent-daemon', '--features', 'serve', '--manifest-path', (Join-Path $projectRoot 'Cargo.toml'))
         if (-not $Development) { $daemonArgs += '--release' }
         if ($Offline) { $daemonArgs += '--offline' }
-        # 发布构建脱敏：Cargo 默认把本机构建路径（用户目录/.cargo/registry/工作区）写入
-        # 二进制的 panic 定位信息，开源安装包会泄露构建机路径。统一用 remap 重写为通用占位路径。
-        $savedRustFlags = $env:RUSTFLAGS
-        $remapFlags = [System.Collections.Generic.List[string]]::new()
-        if ($env:RUSTFLAGS) { $remapFlags.Add($savedRustFlags) }
-        if ($env:USERPROFILE) { $remapFlags.Add("--remap-path-prefix=$($env:USERPROFILE)=<home>") }
-        if ($env:CARGO_HOME) { $remapFlags.Add("--remap-path-prefix=$($env:CARGO_HOME)=<cargo>") }
-        $remapFlags.Add("--remap-path-prefix=$projectRoot=<workspace>")
-        $env:RUSTFLAGS = $remapFlags -join ' '
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
         try {
             & cargo @daemonArgs
         } finally {
-            $env:RUSTFLAGS = $savedRustFlags
+            $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
         }
         if ($LASTEXITCODE -ne 0) { throw 'ziagent-daemon build failed' }
     }
@@ -116,9 +117,11 @@ if (-not $SkipDesktopBuild) {
     }
     Push-Location $desktopRoot
     try {
+        if (-not $Development) { $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31 }
         & $flutterCmd @flutterArgs
         if ($LASTEXITCODE -ne 0) { throw 'ZiAgent Desktop Flutter build failed' }
     } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $savedEncoded
         $env:PATH = $savedPath
         Pop-Location
     }

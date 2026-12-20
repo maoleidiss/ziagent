@@ -7,6 +7,7 @@ import '../theme/design_tokens.g.dart';
 import '../theme/icons.g.dart';
 import '../theme/zi_theme.dart';
 import 'bot_avatar.dart';
+import 'group_round_input.dart';
 import 'zi_controls.dart';
 
 /// 液态玻璃新建 / 编辑群聊浮窗：
@@ -31,7 +32,8 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
   final FocusNode _nameFocus = FocusNode();
   final Set<String> _selectedKeys = {};
   String? _coordinatorKey;
-  int _roundLimit = 32;
+  int? _initialLimit, _roundLimit;
+  bool _roundEdited = false;
   String? _loadedSignature;
 
   @override
@@ -47,6 +49,8 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
     final sig = '$editId|$preKey';
     if (_loadedSignature == sig) return;
     _loadedSignature = sig;
+    _initialLimit = _roundLimit = null;
+    _roundEdited = false;
     _selectedKeys.clear();
 
     if (editId != null) {
@@ -62,13 +66,12 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
           _selectedKeys.add(m.key);
         }
         _coordinatorKey = rec.coordinator.key;
-        _roundLimit = rec.autoRoundLimit;
+        _initialLimit = rec.autoRoundLimit;
         return;
       }
     }
 
     _nameCtrl.clear();
-    _roundLimit = wb.botSettings?.defaultGroupRoundLimit ?? 32;
     if (preKey.isNotEmpty) {
       _selectedKeys.add(preKey);
       _coordinatorKey = preKey;
@@ -83,9 +86,10 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(workbenchProvider.select((s) => (s.bots, s.groupModalEditId, s.groupViews)));
+    ref.watch(workbenchProvider.select((s) => (s.bots, s.groupModalEditId, s.groupViews, s.botSettings?.defaultGroupRoundLimit)));
     final wb = ref.read(workbenchProvider);
     _syncInitialState(wb);
+    final initialLimit = _initialLimit ?? wb.botSettings?.defaultGroupRoundLimit ?? kDefaultGroupRoundLimit;
     final notifier = ref.read(workbenchProvider.notifier);
     final p = widget.palette;
     final en = widget.prefs.language == 'en';
@@ -237,18 +241,15 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
             children: [
               Text(en ? 'Auto-Round Limit:' : '自动来回上限：', style: TextStyle(fontSize: 11.6, fontWeight: FontWeight.w600, color: p.ink)),
               const SizedBox(width: 8),
-              for (final lim in const [8, 16, 32, 64, 999]) ...[
-                ZiButton(
-                  label: '$lim',
-                  variant: ZiButtonVariant.chip,
-                  selected: _roundLimit == lim,
-                  palette: p,
-                  fontSize: 11.2,
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  onTap: () => setState(() => _roundLimit = lim),
-                ),
-                const SizedBox(width: 4),
-              ],
+              Expanded(child: ZiGroupRoundInput(
+                key: ValueKey((_loadedSignature, initialLimit)), initialValue: initialLimit, palette: p, en: en,
+                // 未手动编辑则省略字段，让后端继承全局设置或保留群原值。
+                onChanged: (limit) => setState(() {
+                  _initialLimit = initialLimit;
+                  _roundEdited = true;
+                  _roundLimit = limit;
+                }),
+              )),
             ],
           ),
           const SizedBox(height: 16),
@@ -260,7 +261,7 @@ class _ZiGroupCreateModalState extends ConsumerState<ZiGroupCreateModal> {
               ZiButton(
                 label: isEdit ? (en ? 'Save Group' : '保存群设置') : (en ? 'Create Group' : '创建群聊'),
                 variant: ZiButtonVariant.primary,
-                enabled: _selectedKeys.length >= 2 && _coordinatorKey != null,
+                enabled: (!_roundEdited || _roundLimit != null) && _selectedKeys.length >= 2 && _coordinatorKey != null,
                 palette: p,
                 onTap: () async {
                   final name = _nameCtrl.text.trim();

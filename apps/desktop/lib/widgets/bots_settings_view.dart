@@ -10,6 +10,7 @@ import '../theme/design_tokens.g.dart';
 import '../theme/zi_theme.dart';
 import 'bot_avatar.dart';
 import 'effort_slider.dart';
+import 'group_round_input.dart';
 import 'remote_dir_picker.dart';
 import 'zi_controls.dart';
 
@@ -133,7 +134,7 @@ class _ZiBotsSettingsViewState extends ConsumerState<ZiBotsSettingsView> {
     final effWs = settings?.effectiveDefaultWorkspace.isNotEmpty == true
         ? settings!.effectiveDefaultWorkspace
         : (en ? '~/.ziagent/bot-workspace (Default)' : '~/.ziagent/bot-workspace（默认）');
-    final roundLimit = settings?.defaultGroupRoundLimit ?? 32;
+    final roundLimit = settings?.defaultGroupRoundLimit ?? kDefaultGroupRoundLimit;
     final isolateWt = settings?.isolateGroupWorktrees ?? false;
 
     return Column(
@@ -176,18 +177,9 @@ class _ZiBotsSettingsViewState extends ConsumerState<ZiBotsSettingsView> {
                     ? 'Maximum autonomous Bot-to-Bot turns per user message before pausing for confirmation.'
                     : '单条用户指令触发的 Bot 自动协同最大来回次数，超出后暂停等待用户点「继续」。',
                 palette: p,
-                trailing: Wrap(
-                  spacing: 6,
-                  children: [
-                    for (final limit in const [8, 16, 32, 64, 999])
-                      ZiButton(
-                        label: '$limit ${en ? 'turns' : '轮'}',
-                        variant: ZiButtonVariant.chip,
-                        selected: roundLimit == limit,
-                        palette: p,
-                        onTap: () => notifier.updateBotSettings(defaultGroupRoundLimit: limit),
-                      ),
-                  ],
+                trailing: ZiGroupRoundInput(
+                  key: ValueKey(roundLimit), initialValue: roundLimit, palette: p, en: en,
+                  onSave: (limit) => notifier.updateBotSettings(defaultGroupRoundLimit: limit),
                 ),
               ),
               ZiSettingsRow(

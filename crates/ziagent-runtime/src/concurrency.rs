@@ -181,7 +181,7 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
     let mut writes_since_mutate: Vec<usize> = Vec::new();
     let mut last_reads_any: Vec<usize> = Vec::new();
     let mut last_mutate_any: Option<usize> = None;
-    let mut last_tool_search_load: Option<usize> = None;
+    let mut tool_loads = Vec::new();
     let mut agent_spawns = Vec::new();
 
     for (i, item) in items.iter().enumerate() {
@@ -189,10 +189,12 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
         let access = classify_access(item);
 
         // 状态工具显式先后关系：tool_search(load) -> 后续调用；agent(spawn) -> agent(wait/status/message)
-        if let Some(ts_idx) = last_tool_search_load
-            && item.name != "tool_search"
-        {
-            edge_set.insert(ts_idx);
+        // Loads may finish out of order. A later call (including an indirect one)
+        // must not race the first load just because another load followed it.
+        let discovery = item.name == "tool_search"
+            && matches!(item.args.get("action").and_then(Value::as_str), Some("search" | "load" | "describe"));
+        if !discovery && !matches!(item.name, "read" | "search" | "write" | "edit" | "bash" | "todo" | "agent") {
+            edge_set.extend(tool_loads.iter().copied());
         }
         if item.name == "agent" {
             let act = item.args.get("action").and_then(Value::as_str).unwrap_or("spawn");
@@ -265,7 +267,7 @@ pub fn plan_batch_deps(items: &[BatchItem<'_>]) -> Vec<Vec<usize>> {
         if item.name == "tool_search"
             && item.args.get("action").and_then(Value::as_str) == Some("load")
         {
-            last_tool_search_load = Some(i);
+            tool_loads.push(i);
         }
         if item.name == "agent" {
             let act = item.args.get("action").and_then(Value::as_str).unwrap_or("spawn");

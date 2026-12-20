@@ -429,17 +429,11 @@ mixin _WorkbenchOps on Notifier<WorkbenchState>, _WorkbenchSplitPanes {
   Future<void> ptyResize(String ptyId, int cols, int rows) async => await _client?.ptyResize(ptyId, cols, rows);
   Future<void> ptyClose(String ptyId) async => await _client?.ptyClose(ptyId);
   Future<({String baseUrl, String root})?> previewServeStart(String root) async {
-    // 窗口启动初期客户端可能尚未连上守护，短暂重试避免上层误判托管失败（抛错同样重试，不直接冒泡）。
-    for (var attempt = 0; attempt < 5; attempt++) {
-      try {
-        final res = await _client?.previewServeStart(root);
-        if (res != null && res.baseUrl.isNotEmpty) return res;
-      } catch (_) {
-        // 本轮失败，继续重试
-      }
+    // 窗口启动初期等待守护连接。一次已发出的启动请求可能在前台超时后才成功，不能重复发送。
+    for (var attempt = 0; _client == null && attempt < 5; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 700));
     }
-    return null;
+    return _client?.previewServeStart(root);
   }
   Future<void> previewServeStop([String? root]) async => await _client?.previewServeStop(root);
   Future<({String format, String text})> readDocumentPreview(String path) => _requireClient().readDocumentPreview(path);
@@ -1533,7 +1527,7 @@ Future<Uint8List?> readRemoteOrLocalBytes(String path, {int maxBytes = 12 * 1024
           if (diskName.isNotEmpty && !diskName.contains('/') && !diskName.contains(r'\')) {
             final sep = Platform.pathSeparator;
             final candidates = <String>[];
-            if (diskDir != null) candidates.add('$diskDir${sep}files${sep}blobs${sep}$blobSha.artifact');
+            if (diskDir != null) candidates.add('$diskDir${sep}files${sep}blobs$sep$blobSha.artifact');
             final ziHome = DesktopLogger.resolveZiHomeDir();
             if (ziHome != null) candidates.add('${ziHome.path}${sep}sessions$sep$diskName${sep}files${sep}blobs$sep$blobSha.artifact');
             final ws = diskWs.isNotEmpty ? diskWs : state.workspace.trim();

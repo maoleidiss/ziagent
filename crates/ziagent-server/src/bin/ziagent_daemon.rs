@@ -154,19 +154,19 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         default_hook(info);
     }));
 
-    let workspace = match explicit_workspace {
+    let (workspace, fixed_workspace) = match explicit_workspace {
         Some(ws) => {
             let canon = std::fs::canonicalize(&ws)?;
             let is_bare_home = home
                 .as_ref()
                 .is_some_and(|h| std::fs::canonicalize(h).unwrap_or_else(|_| h.clone()) == canon);
             if is_bare_home {
-                resolve_default_desktop_workspace_in(&local_dir)?.0
+                resolve_default_desktop_workspace_in(&local_dir)?
             } else {
-                canon
+                (canon, true)
             }
         }
-        None => resolve_default_desktop_workspace_in(&local_dir)?.0,
+        None => resolve_default_desktop_workspace_in(&local_dir)?,
     };
     let config = ModelConfig::load_for_daemon(config_path.as_deref())?;
     let exe_str = std::env::current_exe()
@@ -182,11 +182,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             workspace.display()
         ),
     );
-    let manager = Arc::new(SessionManager::new_with_local_root(
-        config,
-        workspace.clone(),
-        local_dir.clone(),
-    ));
+    let manager = Arc::new(
+        SessionManager::new_with_local_root(config, workspace.clone(), local_dir.clone())
+            .with_daily_workspace(!fixed_workspace),
+    );
     manager.start_dormant_reaper();
     // 定时任务改为首次使用时懒加载（schedules() 内部 OnceLock），不在启动路径预热。
     // shell 环境同理：工具层 shell_environment() 自带缓存（env_state RwLock +

@@ -1667,7 +1667,7 @@ void FlutterWindow::SetupWindowChannel() {
   const wchar_t* k_auto_start_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
   HKEY hkey = nullptr;
   bool ok = false;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, k_auto_start_key, 0, KEY_SET_VALUE, &hkey) == ERROR_SUCCESS) {
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, k_auto_start_key, 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &hkey, nullptr) == ERROR_SUCCESS) {
     if (enabled) {
       wchar_t exe_path[MAX_PATH] = {};
       const DWORD len = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);

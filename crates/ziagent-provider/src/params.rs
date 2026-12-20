@@ -57,7 +57,7 @@ impl ParamResolver {
             .into_iter()
             .zip(layers)
         {
-            let Some(text) = text.filter(|t| t.trim() != "inherit") else {
+            let Some(text) = text.filter(|t| !matches!(t.trim(), "inherit" | "default")) else {
                 continue;
             };
             let value = Self::parse(text)?;

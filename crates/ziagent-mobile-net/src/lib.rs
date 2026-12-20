@@ -137,14 +137,15 @@ impl Default for EventHub {
 }
 
 impl EventHub {
-    fn set_ui_active(&self, active: bool) {
-        self.ui_active.store(active, Ordering::Release);
+    fn set_ui_active(&self, active: bool) -> bool {
+        let mut q = self.slots[1].lock().unwrap_or_else(|e| e.into_inner());
+        let changed = self.ui_active.swap(active, Ordering::AcqRel) != active;
         if !active {
-            let mut q = self.slots[1].lock().unwrap_or_else(|e| e.into_inner());
             q.clear();
             q.shrink_to_fit();
             self.conds[1].notify_all();
         }
+        changed
     }
 
     fn push_into_queue(q: &mut VecDeque<String>, json_line: &str) {
@@ -176,20 +177,18 @@ impl EventHub {
     }
 
     fn push_all(&self, json_line: &str) {
-        let active_ui = self.ui_active.load(Ordering::Acquire);
-        let limit = if active_ui { 2 } else { 1 };
-        for idx in 0..limit {
-            let mut q = self.slots[idx].lock().unwrap_or_else(|e| e.into_inner());
-            Self::push_into_queue(&mut q, json_line);
-            self.conds[idx].notify_one();
-        }
+        let mut q = self.slots[0].lock().unwrap_or_else(|e| e.into_inner());
+        Self::push_into_queue(&mut q, json_line);
+        self.conds[0].notify_one();
+        drop(q);
+        self.push_slot1(json_line);
     }
 
     fn push_slot1(&self, json_line: &str) {
+        let mut q = self.slots[1].lock().unwrap_or_else(|e| e.into_inner());
         if !self.ui_active.load(Ordering::Acquire) {
             return;
         }
-        let mut q = self.slots[1].lock().unwrap_or_else(|e| e.into_inner());
         Self::push_into_queue(&mut q, json_line);
         self.conds[1].notify_one();
     }
@@ -216,26 +215,16 @@ impl EventHub {
         let idx = slot.min(1);
         let cap = max_items.clamp(1, 64);
         let mut q = self.slots[idx].lock().unwrap_or_else(|e| e.into_inner());
-        if q.is_empty() && timeout_ms > 0 && (idx == 0 || self.ui_active.load(Ordering::Acquire)) {
+        // 后台 UI 不生产帧，也不能空转；恢复时由遥测快照唤醒。
+        if q.is_empty() && timeout_ms > 0 {
             let dur = Duration::from_millis(timeout_ms.min(30_000));
             q = self.conds[idx]
-                .wait_timeout_while(q, dur, |pending| {
-                    pending.is_empty() && (idx == 0 || self.ui_active.load(Ordering::Acquire))
-                })
+                .wait_timeout_while(q, dur, |pending| pending.is_empty())
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
         let take = q.len().min(cap);
-        if take == 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(take);
-        for _ in 0..take {
-            if let Some(ev) = q.pop_front() {
-                out.push(ev);
-            }
-        }
-        out
+        q.drain(..take).collect()
     }
 
     fn clear_all(&self) {
@@ -571,7 +560,7 @@ impl MobileNetClient {
     }
 
     pub fn set_ui_active(&self, active: bool) {
-        self.events.set_ui_active(active);
+        let changed = self.events.set_ui_active(active);
         if active {
             let snap = self.telemetry();
             if let Ok(line) = serde_json::to_string(&json!({
@@ -580,7 +569,7 @@ impl MobileNetClient {
             })) {
                 self.events.push_slot1(&line);
             }
-            self.wake_reconnect.notify_waiters();
+            if changed { self.wake_reconnect.notify_waiters(); }
         }
     }
 
@@ -1311,7 +1300,7 @@ impl MobileNetClient {
         if let Some(ref conn) = cached {
             let (path_type, rtt_ms) = inspect_conn_path(conn);
             self.set_telemetry(|t| {
-                t.state = "connected".into();
+                t.state = "connecting".into();
                 t.path_type = path_type;
                 t.rtt_ms = rtt_ms;
                 t.host_name = next_cfg.host_name.clone();
@@ -1423,18 +1412,19 @@ impl MobileNetClient {
                 .as_ref()
                 .is_some_and(|c| c.peer_endpoint_id == ep_id);
             if is_active {
-                {
+                let new_candidate = {
                     let mut cur_guard = self.config.lock().await;
-                    if let Some(cur) = cur_guard.as_mut().filter(|c| c.peer_endpoint_id == ep_id) {
-                        cur.direct_addrs = merge_direct_addrs(&cur.direct_addrs, &fresh_addrs);
-                    }
-                }
+                    let Some(cur) = cur_guard.as_mut().filter(|c| c.peer_endpoint_id == ep_id) else { continue; };
+                    let fresh = !cur.direct_addrs.contains(&fresh_addrs[0]);
+                    cur.direct_addrs = merge_direct_addrs(&cur.direct_addrs, &fresh_addrs);
+                    fresh
+                };
                 let (cur_state, cur_path) = {
                     let t = self.telemetry.read().unwrap_or_else(|e| e.into_inner());
                     (t.state.clone(), t.path_type.clone())
                 };
                 if cur_state != "connected" || cur_path == "offline" {
-                    self.wake_reconnect.notify_waiters();
+                    if new_candidate { self.wake_reconnect.notify_waiters(); }
                 } else if cur_path != "lan" {
                     self.try_lan_upgrade(&cfg, addr).await;
                 }
@@ -1483,7 +1473,8 @@ impl MobileNetClient {
         )
         .await;
         match probe {
-            Ok(Ok(new_conn)) => {
+            // iroh 可通过地址发现选中中继；仅握手成功不代表探到了局域网。
+            Ok(Ok(new_conn)) if inspect_conn_path(&new_conn).0 == "lan" => {
                 let _gate = self.configure_gate.lock().await;
                 if generation != self.push_gen.load(Ordering::Acquire)
                     || !self.config.lock().await.as_ref().is_some_and(|c| c.same_identity_mode(cfg))
@@ -1594,7 +1585,9 @@ impl MobileNetClient {
                 revs.insert((hid.to_owned(), sid.to_owned()), rev);
                 Some(rev)
             } else {
-                revs.get(&(hid.to_owned(), sid.to_owned())).copied()
+                // UI 无快照时不能用仅送达后台通知槽的水位换取空 Ack。
+                revs.remove(&(hid.to_owned(), sid.to_owned()));
+                None
             }
         } else {
             known_rev.filter(|&r| r > 0)
@@ -2100,7 +2093,7 @@ impl MobileNetClient {
         self.set_telemetry(|t| {
             t.nat_symmetric = nat_sym;
             t.local_addrs = local_addrs;
-            t.state = "connected".into();
+            // 推送首帧确认后再报告 connected；单是握手成功不代表流已恢复。
             t.path_type = path_type;
             t.rtt_ms = rtt_ms;
             t.connect_ms = Some(connect_ms);
@@ -2147,13 +2140,6 @@ impl MobileNetClient {
                 }
             }
         };
-        let is_active = self
-            .config
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|c| c.peer_endpoint_id == target_cfg.peer_endpoint_id);
-
         for attempt in 0..2 {
             let had_cached = self
                 .conns
@@ -2162,17 +2148,7 @@ impl MobileNetClient {
                 .get(&target_cfg.peer_endpoint_id)
                 .is_some_and(|c| c.close_reason().is_none());
             // Always bind the connection to this request's target, even if the UI switches hosts.
-            let conn = match self.ensure_connected_for(&target_cfg).await {
-                Ok(c) => c,
-                Err(err) => {
-                    if attempt == 0 && !self.loopback_only && !self.stop_flag.load(Ordering::Acquire) {
-                        self.network_changed().await;
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        continue;
-                    }
-                    return Err(err);
-                }
-            };
+            let conn = self.ensure_connected_for(&target_cfg).await?;
             match Self::exchange_rpc_on_conn(
                 &conn,
                 method,
@@ -2185,9 +2161,9 @@ impl MobileNetClient {
             {
                 Ok(resp) => return Ok(resp),
                 Err(rpc_err) => {
-                    let conn_dead = rpc_err.is_transport_broken() || conn.close_reason().is_some();
+                    // 单个流打开/写入失败不代表多路复用的 QUIC 已断。
                     let err_msg = rpc_err.into_message();
-                    if !conn_dead {
+                    if conn.close_reason().is_none() {
                         return Err(err_msg);
                     }
                     {
@@ -2199,35 +2175,7 @@ impl MobileNetClient {
                             map.remove(&target_cfg.peer_endpoint_id);
                         }
                     }
-                    if conn.close_reason().is_none() {
-                        conn.close(0u32.into(), b"rpc-err");
-                    }
-                    if is_active {
-                        let mut cur_conn = self.conn.lock().await;
-                        if cur_conn
-                            .as_ref()
-                            .is_some_and(|c| c.stable_id() == conn.stable_id())
-                        {
-                            *cur_conn = None;
-                        }
-                        drop(cur_conn);
-                        // 中继路径 RPC 失败多为延迟/丢包：立即重置直连探针退避，下个推送周期马上探直连。
-                        {
-                            let mut probe_guard = self
-                                .direct_probe_state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if let Some(entry) = probe_guard.get_mut(&target_cfg.peer_endpoint_id) {
-                                entry.0 = 0;
-                                entry.1 = 0;
-                            }
-                        }
-                        self.set_telemetry(|t| {
-                            t.state = "reconnecting".into();
-                            t.last_error = Some(err_msg.clone());
-                        });
-                        self.wake_reconnect.notify_waiters();
-                    }
+                    // 由 supervisor 的 conn.closed() 统一处理状态，旧 RPC 不得覆盖已升级的活连接。
                     if attempt == 0 && had_cached {
                         continue;
                     }

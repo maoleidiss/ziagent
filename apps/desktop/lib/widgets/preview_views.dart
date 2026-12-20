@@ -1103,20 +1103,19 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
   WebviewController? _wv;
   String? _wvUrl;
   static Future<void>? _webEnvFuture;
+  static bool _webEnvReady = false;
 
   static String _webViewUserDataDir() => '${Directory.systemTemp.path}${Platform.pathSeparator}ziagent_webview2${Platform.pathSeparator}$pid';
   bool _wvFailed = false;
-  DateTime? _lastFocusRefresh;
   StreamSubscription<WebErrorStatus>? _wvErrSub;
+  StreamSubscription<LoadingState>? _wvLoadSub;
   bool _showSource = false;
   String? _servedRoot;
-  bool _wantServe = false;
-  Timer? _serveRetryTimer;
-  int _serveAttempts = 0;
-  int _wvFailRetries = 0;
-  int _loadingRetries = 0;
-  Timer? _sleepTimer;
-  Timer? _loadingRetryTimer;
+  bool _wantServe = true;
+  int _serveEpoch = 0, _webEpoch = 0;
+  static const _loadTimeout = Duration(seconds: 15);
+  bool _focusQueryPending = false;
+  Timer? _sleepTimer, _loadDeadline;
   StreamSubscription<bool>? _visSub;
   StreamSubscription<bool>? _focusSub;
 
@@ -1149,321 +1148,243 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
     _visSub = ZiWindowBridge.onVisibilityChanged.listen((v) => v ? _wakeWebView() : _scheduleWebSleep(const Duration(seconds: 5)));
     _focusSub = ZiWindowBridge.onFocusChanged.listen((v) => v ? _wakeWebView() : _scheduleWebSleep(const Duration(seconds: 60)));
     if (widget.occluded) _scheduleWebSleep(const Duration(seconds: 2));
+    _queueServe();
+  }
+
+  void _queueServe() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final pr = widget.preview;
-      final hasFile = (pr.filePath ?? '').trim().isNotEmpty;
-      final hasHtml = pr.htmlContent.trim().isNotEmpty;
-      final hasHttp = pr.browserUrl.trim().startsWith('http');
-      // 被遮住的标签不抢跑启动本地服务，转为活动标签时唤醒分支补启（恢复多标签齐启互相拖慢）。
-      if ((hasFile || hasHtml) && !hasHttp && _servedUrl == null && !_serving && !widget.occluded) {
-        _wantServe = true;
-        unawaited(_autoStartServe());
-      }
+      if (mounted && !widget.occluded && _wantServe) unawaited(_autoStartServe());
     });
   }
 
   @override
   void didUpdateWidget(covariant ZiWebPreviewView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final pr = widget.preview, old = oldWidget.preview;
+    final changed = pr.filePath != old.filePath || pr.htmlContent != old.htmlContent || pr.browserUrl != old.browserUrl;
+    if (changed) {
+      _stopServe();
+      _wantServe = true;
+      _showSource = false;
+      _urlCtrl.text = pr.browserUrl;
+    }
     if (widget.occluded != oldWidget.occluded) {
       if (widget.occluded) {
         _scheduleWebSleep(const Duration(seconds: 2));
       } else {
         _wakeWebView();
-        // 标签/窗口重新可见时若自动服务还没就绪（启动初期客户端未连上等），补试一次自动打开。
-        final pr = widget.preview;
-        final hasFile = (pr.filePath ?? '').trim().isNotEmpty;
-        final hasHtml = pr.htmlContent.trim().isNotEmpty;
-        final hasHttp = pr.browserUrl.trim().startsWith('http');
-        if ((hasFile || hasHtml) && !hasHttp && _servedUrl == null && !_serving) {
-          _wantServe = true;
-          unawaited(_autoStartServe());
-        }
       }
     }
-    if (widget.preview.browserUrl != oldWidget.preview.browserUrl && !_urlFocus.hasFocus) _urlCtrl.text = widget.preview.browserUrl;
-    if (widget.preview.filePath != oldWidget.preview.filePath) {
-      final oldRoot = _servedRoot;
-      _servedUrl = null;
-      _servedRoot = null;
-      _serveAttempts = 0;
-      _wvFailRetries = 0;
-      if (oldRoot != null) unawaited(_workbenchNotifier.previewServeStop(oldRoot));
-      _disposeWebview();
-      _wvFailed = false;
-      _showSource = false;
-      final hasFile = (widget.preview.filePath ?? '').trim().isNotEmpty;
-      final hasHttp = widget.preview.browserUrl.trim().startsWith('http');
-      if (hasFile && !hasHttp) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || _servedUrl != null || _serving || widget.occluded) return;
-          _wantServe = true;
-          unawaited(_autoStartServe());
-        });
-      }
-    } else if (widget.preview.browserUrl != oldWidget.preview.browserUrl) {
-      _disposeWebview();
-      _wvFailed = false;
-      _showSource = false;
-    }
+    if (changed || oldWidget.occluded && !widget.occluded) _queueServe();
   }
 
   @override
   void dispose() {
     _sleepTimer?.cancel();
-    _serveRetryTimer?.cancel();
-    _loadingRetryTimer?.cancel();
     _visSub?.cancel();
     _focusSub?.cancel();
-    if (_servedUrl != null) {
-      unawaited(_workbenchNotifier.previewServeStop(_servedRoot));
-    }
-    _disposeWebview();
+    _stopServe();
     _urlCtrl.dispose();
     _urlFocus.dispose();
     super.dispose();
   }
 
   void _disposeWebview() {
+    _webEpoch++;
+    _loadDeadline?.cancel();
     _wvErrSub?.cancel();
+    _wvLoadSub?.cancel();
     _wvErrSub = null;
-    _wv?.dispose();
+    _wvLoadSub = null;
+    _wv?.dispose().ignore();
     _wv = null;
     _wvUrl = null;
   }
 
-  /// 自动打开：确保本地托管成功为止（失败自动退避重试，不再一次性放弃）。
-  Future<void> _autoStartServe() async {
-    if (_servedUrl != null || _serving) return;
-    final pr = widget.preview;
-    final path = (pr.filePath ?? '').trim();
-    if (path.isNotEmpty) {
-      final dir = _previewParentDir(path) ?? path;
-      final leaf = Uri.encodeComponent(ziPathLeaf(path));
-      await _serveFromDir(dir, leaf);
-      return;
-    }
-    final html = pr.htmlContent.trim();
-    if (html.isEmpty) return;
-    try {
-      final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}ziagent_html_preview');
-      await dir.create(recursive: true);
-      final name = 'inline_${html.hashCode.toUnsigned(32)}.html';
-      final file = File('${dir.path}${Platform.pathSeparator}$name');
-      await file.writeAsString(html, flush: true);
-      await _serveFromDir(dir.path, name);
-    } catch (e) {
-      _onServeFailed(e);
-    }
+  void _stopServe() {
+    _serveEpoch++;
+    _wantServe = _serving = _wvFailed = false;
+    _disposeWebview();
+    final root = _servedRoot;
+    if (root != null) _workbenchNotifier.previewServeStop(root).ignore();
+    _servedUrl = _servedRoot = null;
   }
 
-  Future<void> _serveFromDir(String dir, String leaf) async {
+  static Future<File> _inlineFile(String html) async {
+    final dir = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}ziagent_html_preview');
+    await dir.create(recursive: true);
+    final file = File('${dir.path}${Platform.pathSeparator}inline_${html.hashCode.toUnsigned(32)}.html');
+    return file.writeAsString(html, flush: true);
+  }
+
+  // 启动期等待守护连接由工作台处理，失败后只在手动重试或目标变更时再启。
+  Future<void> _autoStartServe() async {
+    final pr = widget.preview;
+    var path = (pr.filePath ?? '').trim();
+    if (pr.browserUrl.trim().isNotEmpty || (path.isEmpty && pr.htmlContent.trim().isEmpty)) return;
     if (_servedUrl != null || _serving) return;
+    final epoch = ++_serveEpoch;
+    _wantServe = false;
     setState(() => _serving = true);
     try {
-      final res = await _workbenchNotifier.previewServeStart(dir);
-      if (!mounted) return;
-      if (res != null && res.baseUrl.isNotEmpty) {
-        final full = '${res.baseUrl}/$leaf';
-        setState(() {
-          _servedUrl = full;
-          _servedRoot = dir;
-          _serving = false;
-          _serveAttempts = 0;
-        });
-        _urlCtrl.text = full;
-        _workbenchNotifier.showToast('本地静态服务已就绪：$full');
-      } else {
-        _onServeFailed(null);
-      }
+      if (path.isEmpty) path = (await _inlineFile(pr.htmlContent).timeout(const Duration(seconds: 5))).path;
+      if (epoch != _serveEpoch) return;
+      final dir = _previewParentDir(path) ?? path;
+      final res = await _workbenchNotifier.previewServeStart(dir).then((value) {
+        if (value != null && value.baseUrl.isNotEmpty && (epoch != _serveEpoch || !_serving) && dir != _servedRoot) {
+          _workbenchNotifier.previewServeStop(dir).ignore();
+        }
+        return value;
+      }).timeout(const Duration(seconds: 8));
+      if (epoch != _serveEpoch || res == null || res.baseUrl.isEmpty) return;
+      _servedRoot = dir;
+      _servedUrl = '${res.baseUrl}/${Uri.encodeComponent(ziPathLeaf(path))}';
+      _urlCtrl.text = _servedUrl!;
     } catch (e) {
-      if (mounted) _onServeFailed(e);
+      DesktopLogger.info('webview', 'Local preview unavailable: $e');
+    } finally {
+      if (mounted && epoch == _serveEpoch) setState(() => _serving = false);
     }
   }
 
-  /// 托管失败：自动退避重试到成功（窗口未连上守护、端口冲突等瞬时问题自愈），
-  /// 达上限才停在播放面板等手动点击（手动点击会重置计数重新尝试）。
-  void _onServeFailed(Object? e) {
-    if (!mounted) return;
-    setState(() => _serving = false);
-    if (e != null && _serveAttempts == 0) _workbenchNotifier.showToast('启动静态预览服务失败：$e（自动重试中）');
-    _scheduleServeRetry();
+  static Future<void> _initializeEnvironment() async {
+    try {
+      await WebviewController.initializeEnvironment(
+        userDataPath: _webViewUserDataDir(),
+        additionalArguments: ZiWindowBridge.isGpuPreviewWindow ? null : '--disable-gpu',
+      ).timeout(const Duration(seconds: 8));
+    } on PlatformException catch (e) {
+      if (e.code != 'environment_already_initialized') rethrow;
+    }
   }
 
-  void _scheduleServeRetry() {
-    _serveRetryTimer?.cancel();
-    _serveRetryTimer = null;
-    if (!mounted || !_wantServe || _servedUrl != null || _serving) return;
-    if (_serveAttempts >= 30) return;
-    final shift = _serveAttempts > 4 ? 4 : _serveAttempts;
-    final delay = Duration(milliseconds: 400 << shift);
-    _serveAttempts++;
-    _serveRetryTimer = Timer(delay, () {
-      if (mounted && _wantServe && _servedUrl == null && !_serving) unawaited(_autoStartServe());
-    });
-  }
-
-  Future<void> _ensureWebview(String url) async {
-    if (_wvUrl == url || _wvFailed || widget.occluded) return;
+  Future<void> _ensureWebview(String url, int epoch) async {
+    if (epoch != _webEpoch || _wvUrl == url || _wvFailed || widget.occluded) return;
     if (_webHidden) {
-      // 焦点状态可能已过期（原生事件到不了 Dart）：回查原生确认后再决定是否创建。
-      final now = DateTime.now();
-      if (_lastFocusRefresh == null || now.difference(_lastFocusRefresh!) > const Duration(seconds: 2)) {
-        _lastFocusRefresh = now;
-        await ZiWindowBridge.refreshFocusFromNative();
+      // A focus event (or an explicit user action) wakes the view. Never poll
+      // while hidden; a stale focus flag only needs one native query.
+      if (_focusQueryPending) return;
+      _focusQueryPending = true;
+      try {
+        await ZiWindowBridge.refreshFocusFromNative().timeout(const Duration(seconds: 2), onTimeout: () {});
+      } finally {
+        _focusQueryPending = false;
       }
-      if (_webHidden) return;
+      if (epoch != _webEpoch || _webHidden || _wvUrl == url) return;
     }
-    _disposeWebview();
-    setState(() => _wvUrl = url);
-    try {
-      // 每进程独立 WebView2 用户数据目录：多预览窗共用默认目录会单例锁冲突，
-      // 后启窗口的 initialize 永久挂起（实测页面一直“正在加载”）。环境每进程只初始化一次。
-      _webEnvFuture ??= WebviewController.initializeEnvironment(userDataPath: _webViewUserDataDir());
-      await _webEnvFuture;
-    } catch (e) {
-      DesktopLogger.info('webview', 'initializeEnvironment failed: $e');
+    _wvUrl = url;
+    void fail() {
+      if (!mounted || epoch != _webEpoch) return;
+      _disposeWebview();
+      setState(() => _wvFailed = true);
     }
-    final controller = WebviewController();
-    _wv = controller;
+
+    // loadUrl returning only confirms dispatch, not navigation completion.
+    _loadDeadline = Timer(_loadTimeout, fail);
     try {
+      if (!_webEnvReady) {
+        await (_webEnvFuture ??= _initializeEnvironment().whenComplete(() => _webEnvFuture = null));
+        _webEnvReady = true;
+      }
+      if (epoch != _webEpoch) return;
+      final controller = WebviewController();
       await controller.initialize();
-      if (!mounted || _wvUrl != url) {
-        controller.dispose();
-        if (_wv == controller) _wv = null;
+      if (epoch != _webEpoch) {
+        controller.dispose().ignore();
         return;
       }
-      await controller.loadUrl(url);
-      // 加载错误监听:导航失败(如本地服务不可达)时走失败回退(源码/系统浏览器),不留白屏转圈。
-      _wvErrSub = controller.onLoadError.listen((_) {
-        if (mounted && _wvUrl == url && _wv == controller) _onWebViewFailed(url);
+      _wv = controller;
+      _wvErrSub = controller.onLoadError.listen((_) => fail());
+      _wvLoadSub = controller.loadingState.listen((state) {
+        if (epoch != _webEpoch) return;
+        if (state == LoadingState.navigationCompleted) _loadDeadline?.cancel();
+        if (state == LoadingState.loading && _loadDeadline?.isActive != true) {
+          _loadDeadline = Timer(_loadTimeout, fail);
+        }
       });
-      if (mounted) setState(() {});
-    } catch (_) {
-      if (_wv == controller) _wv = null;
-      controller.dispose();
-      if (mounted) _onWebViewFailed(url);
+      await controller.loadUrl(url).timeout(_loadTimeout);
+      if (mounted && epoch == _webEpoch) setState(() {});
+    } catch (e) {
+      DesktopLogger.info('webview', 'Preview unavailable: $e');
+      fail();
     }
   }
 
-  /// 页面加载失败（本地地址失效/服务被换端口等）不再永久回退播放面板：
-  /// 自动清地址、重新托管、重载，递增退避；多次仍失败才停在失败面板等手动点击。
-  void _onWebViewFailed(String url) {
-    if (!mounted || _wvFailed) return;
-    if (_wvUrl != null && _wvUrl != url) return;
-    _wvFailRetries++;
-    setState(() => _wvFailed = true);
-    if (_wvFailRetries > 8) return;
-    final delay = Duration(milliseconds: 600 * (_wvFailRetries > 4 ? 4 : _wvFailRetries));
-    Timer(delay, () {
-      if (!mounted) return;
-      setState(() {
-        _wvFailed = false;
-        _servedUrl = null;
-        _servedRoot = null;
-      });
-      _disposeWebview();
-      _wantServe = true;
-      _serveAttempts = 0;
-      unawaited(_autoStartServe());
-    });
-  }
-
-  Widget _buildPreviewBody(ZiDesignPalette p, PreviewState pr, {required bool hasUrl, required bool hasFile, required bool hasHtml, required bool en}) {
+  Widget _buildPreviewBody(ZiDesignPalette p, PreviewState pr, {required bool hasFile, required bool hasHtml, required bool en}) {
     final browser = pr.browserUrl.trim();
     final effectiveUrl = _servedUrl ?? (browser.startsWith('http://') || browser.startsWith('https://') ? browser : null);
+    final open = ZiStrings.tr(en ? 'en' : 'zh', 'preview.action.openBrowser');
     if (_showSource) {
       return hasHtml
           ? _scrollMonoText(pr.htmlContent, p.ink, fontSize: 11.8)
-          : _previewCenteredPanel(p, en ? 'Source is not loaded for this file.' : '该文件暂无可显示的源码。', btnLabel: (hasUrl || hasFile) ? '在系统默认浏览器中打开' : null, onTap: (hasUrl || hasFile) ? _openExternalTarget : null);
+          : _previewCenteredPanel(p, en ? 'Source is not loaded for this file.' : '该文件暂无可显示的源码。', btnLabel: open, onTap: _openExternalTarget);
     }
     if (effectiveUrl != null && !_wvFailed) {
-      if (_wvUrl != effectiveUrl) {
-        _loadingRetries = 0;
+      if (_wvUrl != effectiveUrl && !widget.occluded) {
+        final epoch = _webEpoch;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) unawaited(_ensureWebview(effectiveUrl));
+          if (mounted) unawaited(_ensureWebview(effectiveUrl, epoch));
         });
-        // 焦点事件到不了 Dart、窗在后台启动时不会自动重建：加载占位每秒重试一次
-        // （创建成功/失败后分支不再进入，自然停）；后台时刷新查询会被节流挡住。
-        _loadingRetryTimer?.cancel();
-        _loadingRetryTimer = Timer(const Duration(seconds: 1), () {
-          if (!mounted || _wvFailed || _wv != null) return;
-          // Cap the 1s rebuild loop: an unreachable preview server must not
-          // spin forever re-requesting artifacts every second.
-          if (++_loadingRetries >= 30) return;
-          setState(() {});
-        });
-        return _previewCenteredPanel(p, en ? 'Loading page…' : '正在加载页面…');
       }
       final c = _wv;
-      if (c == null || !c.value.isInitialized) {
-        return _previewCenteredPanel(p, en ? 'Loading page…' : '正在加载页面…');
+      if (c == null) {
+        return _previewCenteredPanel(p, en ? 'Loading page…' : '正在加载页面…', btnLabel: open, onTap: _openExternalTarget);
       }
       // scaleFactor 必须传已补偿全局渲染缩放的 MediaQuery 设备像素比（真实 DPR×effectiveRenderScale）：
       // 插件默认取 window.devicePixelRatio（真实 DPR），WebView 纹理便少约 1.2 倍像素，
       // 再被外层 Transform.scale(1.2) 双线性放大 → HTML/PDF 预览模糊。显式传入补偿后的 DPR，
       // 纹理按物理像素全分辨率光栅，放大后依然锐利。
-      _wvFailRetries = 0;
-      _loadingRetries = 0;
       return ClipRRect(child: Webview(c, scaleFactor: MediaQuery.devicePixelRatioOf(context)));
     }
     if (_serving) return _previewCenteredPanel(p, en ? 'Starting local preview server…' : '正在启动本地预览服务…');
-    if (_wvFailed && _wvFailRetries <= 8) return _previewCenteredPanel(p, en ? 'Page failed to load, retrying…' : '页面加载失败，正在自动重试…');
-    if (_wvFailed && hasHtml) return _scrollMonoText(pr.htmlContent, p.ink, fontSize: 11.8);
-    if (hasFile || hasHtml) {
-      return _previewCenteredPanel(p, en ? 'Click the play button to render this page here via the local preview server, or open it in your system browser.' : '点击播放按钮通过本地预览服务在此渲染页面，或直接在系统浏览器打开。', btnLabel: '在系统默认浏览器中打开', onTap: _openExternalTarget);
-    }
-    return _previewCenteredPanel(p, (hasUrl || hasFile) ? '在系统默认浏览器中打开' : '输入网页地址后在此渲染，或打开本地 HTML 文件。', btnLabel: (hasUrl || hasFile) ? '在系统默认浏览器中打开' : null, onTap: (hasUrl || hasFile) ? _openExternalTarget : null);
+    return _previewCenteredPanel(p, _wvFailed || !(hasFile || hasHtml)
+        ? (en ? 'Page failed to load' : '页面加载失败')
+        : (en ? 'Click the play button to render this page here via the local preview server, or open it in your system browser.' : '点击播放按钮通过本地预览服务在此渲染页面，或直接在系统浏览器打开。'),
+        btnLabel: open, onTap: _openExternalTarget);
   }
 
-  Future<void> _toggleStaticServe() async {
-    final notifier = ref.read(workbenchProvider.notifier);
-    if (_servedUrl != null) {
-      _wantServe = false;
-      _serveRetryTimer?.cancel();
-      _serveRetryTimer = null;
-      _serveAttempts = 0;
-      _wvFailRetries = 0;
-      final root = _servedRoot;
-      setState(() {
-        _servedUrl = null;
-        _servedRoot = null;
-      });
-      await notifier.previewServeStop(root);
-      notifier.showToast('已停止本地预览静态服务器');
-      return;
+  void _toggleStaticServe() {
+    if (_wvFailed) {
+      setState(() => _wvFailed = false);
+    } else if (_servedUrl != null) {
+      setState(_stopServe);
+      _urlCtrl.clear();
+    } else {
+      unawaited(_autoStartServe());
     }
-    // 手动播放视为明确意图：重置重试计数立即尝试，此后失败仍自动重试到成功。
-    _wantServe = true;
-    _serveAttempts = 0;
-    _wvFailRetries = 0;
-    final path = (widget.preview.filePath ?? '').trim();
-    if (path.isEmpty) {
-      await _autoStartServe();
-      return;
-    }
-    final dir = _previewParentDir(path) ?? path;
-    final leaf = Uri.encodeComponent(ziPathLeaf(path));
-    await _serveFromDir(dir, leaf);
   }
 
-  void _openExternalTarget() {
-    final pr = widget.preview, url = (_servedUrl ?? pr.browserUrl).trim(), path = (pr.filePath ?? '').trim();
-    if (url.isNotEmpty) {
-      final u = Uri.tryParse(url);
-      if (u != null) launchUrl(u);
-    } else if (path.isNotEmpty) {
-      launchUrl(Uri.file(path));
+  Future<void> _openExternalTarget() async {
+    final pr = widget.preview, url = (_servedUrl ?? pr.browserUrl).trim();
+    try {
+      final uri = Uri.tryParse(url);
+      Uri? target;
+      final canLaunch = uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
+      if (canLaunch) {
+        target = uri;
+      } else if ((pr.filePath ?? '').trim().isNotEmpty) {
+        final path = pr.filePath!.trim();
+        target = Uri.file(Platform.isWindows ? ZiBackendPath.toWindowsUnc(path, wslDistro: ref.read(workbenchProvider).activeWslDistro) ?? path : path);
+      } else if (pr.htmlContent.isNotEmpty) {
+        target = (await _inlineFile(pr.htmlContent)).uri;
+      }
+      if (mounted && target != null && await launchUrl(target, mode: LaunchMode.externalApplication)) return;
+    } catch (e) {
+      DesktopLogger.info('webview', 'External browser unavailable: $e');
     }
+    if (mounted) _workbenchNotifier.showToast(ref.read(themePrefsProvider).language == 'en' ? 'Failed to open browser' : '打开浏览器失败', isError: true);
   }
 
   void _navigateToInput([String? raw]) {
     var target = (raw ?? _urlCtrl.text).trim();
     if (target.isEmpty) return;
     if (!target.startsWith('http://') && !target.startsWith('https://')) target = 'https://$target';
+    if (target == _servedUrl || target == widget.preview.browserUrl) {
+      if (_wvFailed) _toggleStaticServe();
+      return;
+    }
     _urlCtrl.text = target;
-    ref.read(workbenchProvider.notifier).updatePreview((p) => p.copyWith(browserUrl: target, htmlContent: '', title: Uri.tryParse(target)?.host ?? target), sessionId: widget.sessionId, tabId: widget.preview.activeTabId);
+    ref.read(workbenchProvider.notifier).updatePreview((p) => p.copyWith(browserUrl: target, clearFilePath: true, htmlContent: '', title: Uri.tryParse(target)?.host ?? target), sessionId: widget.sessionId, tabId: widget.preview.activeTabId);
   }
 
   Future<void> _pickHtmlOrGame() => ziPickAndOpenLocalFile(ref, widget.sessionId, group: const XTypeGroup(label: 'HTML', extensions: ['html', 'htm']));
@@ -1490,8 +1411,8 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
             ),
           ),
           const SizedBox(width: 6),
-          if (hasFile) ...[
-            _toolIconBtn('play', p, _servedUrl != null ? (en ? 'Stop local static server' : '停止本地静态预览服务') : (en ? 'Serve via localhost' : '启动本地静态预览服务'), _serving ? null : () => unawaited(_toggleStaticServe()), active: _servedUrl != null, enabled: !_serving),
+          if (hasFile || hasHtml || _wvFailed) ...[
+            _toolIconBtn('play', p, _wvFailed ? ZiStrings.tr(lang, 'preview.action.runHtml') : _servedUrl != null ? (en ? 'Stop local static server' : '停止本地静态预览服务') : (en ? 'Serve via localhost' : '启动本地静态预览服务'), _serving ? null : _toggleStaticServe, active: _servedUrl != null, enabled: !_serving),
             const SizedBox(width: 2),
           ],
           if (hasHtml || hasFile) ...[
@@ -1500,7 +1421,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
           ],
           _toolIconBtn('folder', p, ZiStrings.tr(lang, 'preview.action.openHtml'), _pickHtmlOrGame),
           if (hasFile) ...[const SizedBox(width: 2), _toolIconBtn('folder-locate', p, ZiStrings.tr(lang, 'preview.action.revealFolder'), () => unawaited(ziRevealPreviewInFolder(ref, pr.filePath!)))],
-          if (hasUrl || hasFile) ...[const SizedBox(width: 2), _toolIconBtn('up-right', p, ZiStrings.tr(lang, 'preview.action.openBrowser'), _openExternalTarget, alignEnd: true)],
+          if (hasUrl || hasFile || hasHtml) ...[const SizedBox(width: 2), _toolIconBtn('up-right', p, ZiStrings.tr(lang, 'preview.action.openBrowser'), _openExternalTarget, alignEnd: true)],
           if (_servedUrl != null) ...[
             const SizedBox(width: 2),
             _toolIconBtn('copy', p, en ? 'Copy local URL' : '复制本地访问 URL', () {
@@ -1508,7 +1429,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
               notifier.showToast('已复制静态服务地址');
             }),
           ],
-          if (hasUrl || hasFile) ...[
+          if (hasUrl || hasFile || hasHtml) ...[
             const SizedBox(width: 8),
             ZiButton(label: en ? 'Open in browser' : '在浏览器中打开', variant: ZiButtonVariant.primary, fontSize: 11.5, padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5), palette: p, onTap: _openExternalTarget),
           ],
@@ -1516,7 +1437,7 @@ class _ZiWebPreviewViewState extends ConsumerState<ZiWebPreviewView> {
         Expanded(
           child: !(hasUrl || hasFile || hasHtml)
               ? _previewCenteredPanel(p, en ? 'Enter a URL or open a local HTML file.' : '输入网址或打开本地 HTML 文件。', btnLabel: en ? 'Open HTML' : '打开本地 HTML', onTap: _pickHtmlOrGame)
-              : _buildPreviewBody(p, pr, hasUrl: hasUrl, hasFile: hasFile, hasHtml: hasHtml, en: en),
+              : _buildPreviewBody(p, pr, hasFile: hasFile, hasHtml: hasHtml, en: en),
         ),
       ],
     );

@@ -105,10 +105,10 @@ fn default_enabled_summary() -> bool {
     true
 }
 fn default_snapshot_summary_percent() -> u8 {
-    90
+    ziagent_provider::DEFAULT_COMPACTION_SUMMARY_PERCENT
 }
 fn default_snapshot_keep_percent() -> u8 {
-    5
+    ziagent_provider::DEFAULT_COMPACTION_KEEP_PERCENT
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ pub struct ModelAdminSnapshot {
     pub compaction_summary_percent: u8,
     #[serde(default = "default_snapshot_keep_percent")]
     pub compaction_keep_percent: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub global_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_model: Option<String>,
@@ -524,13 +524,14 @@ pub fn snapshot_from_config(raw: &ModelConfig) -> ModelAdminSnapshot {
         });
     }
     let meta = ziagent_provider::models_dev::meta();
+    let (compaction_summary_percent, compaction_keep_percent) = cfg.compaction_thresholds();
     ModelAdminSnapshot {
         default_model,
         default_context_window: cfg
             .context_window
             .unwrap_or(ziagent_provider::DEFAULT_CONTEXT_WINDOW),
-        compaction_summary_percent: cfg.compaction_summary_percent.unwrap_or(90),
-        compaction_keep_percent: cfg.compaction_keep_percent.unwrap_or(5),
+        compaction_summary_percent,
+        compaction_keep_percent,
         global_effort: clean_opt(cfg.global_effort.as_deref()),
         image_model: clean_opt(cfg.image_model.as_deref()),
         models_dev_count: meta.count,

@@ -194,8 +194,8 @@ class _ZiSidebarState extends ConsumerState<ZiSidebar> {
     }
 
     final savedFiltered = wb.savedSessions.where((entry) {
-      if (entry.isOpen ||
-          (entry.sessionId != null && wb.openTabs.contains(entry.sessionId)) ||
+      // Another window owning a live session is not a reason to hide it here.
+      if ((entry.sessionId != null && wb.openTabs.contains(entry.sessionId)) ||
           isSameOpenOrArchived(entry.name, entry.workspace)) {
         return false;
       }
