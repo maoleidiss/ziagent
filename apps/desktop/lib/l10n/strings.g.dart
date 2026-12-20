@@ -446,7 +446,7 @@ class ZiStrings {
     "updates.note.v0460.title": "v0.46.0 · 模型接入与稳定性 (Git: 2f748a4)",
     "updates.note.v0460.date": "2026-12-20",
     "updates.note.v0460.items": "首次启动可直接配置模型，也可跳过。安装和卸载保留工作区。|修复并行任务覆盖计划、连续断流重试和多窗口过期订阅。|网页预览超时可改用浏览器，手机返回前台补齐当前会话。",
-    "updates.note.v0470.title": "v0.47.0 · 长会话历史与任务续接 (Git: 1f80f2b)",
+    "updates.note.v0470.title": "v0.47.0 · 长会话历史与任务续接 (Git: 94b5588)",
     "updates.note.v0470.date": "2026-12-20",
     "updates.note.v0470.items": "长会话上翻不再被流式刷新截断；反复压缩后仍能回看早期输入和回复，长消息可打开全文。|分开设置摘要触发与原文保留比例，更新策略后清理旧预摘要。|历史会话点击立即选中，减少重复索引写入，完善新电脑安装提示。",
   };
@@ -895,7 +895,7 @@ class ZiStrings {
     "updates.note.v0460.title": "v0.46.0 · Model setup and reliability (Git: 2f748a4)",
     "updates.note.v0460.date": "2026-12-20",
     "updates.note.v0460.items": "Connect a model on first launch or skip. Setup and uninstall keep workspaces intact.|Fix workers replacing plans, repeated stream interruptions and stale subscriptions across windows.|Open a stalled preview in your browser. Mobile catches up on resume.",
-    "updates.note.v0470.title": "v0.47.0 · History and task continuity (Git: 1f80f2b)",
+    "updates.note.v0470.title": "v0.47.0 · History and task continuity (Git: 94b5588)",
     "updates.note.v0470.date": "2026-12-20",
     "updates.note.v0470.items": "Keep paged history during streaming, recover earlier turns after repeated compaction and open full messages.|Separate trigger and retention settings; discard stale speculative summaries.|Select history tabs immediately, skip redundant index writes and improve setup diagnostics.",
   };
